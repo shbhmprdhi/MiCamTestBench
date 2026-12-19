@@ -40,6 +40,25 @@ class MainActivity : Activity() {
     private lateinit var tally: TextView
     private lateinit var summary: TextView
     private lateinit var devices: LinearLayout
+    private lateinit var viewer:LinearLayout
+    private var previewSize=0
+    private var playback:VideoView?=null
+    private fun updateViewer() {
+        val count=Live.previewCount
+        if(count==previewSize) return
+        previewSize=count
+        viewer.removeAllViews()
+        for(i in 1..count) {
+            val surface=SurfaceView(this)
+            surface.holder.addCallback(object:SurfaceHolder.Callback {
+                override fun surfaceCreated(h:SurfaceHolder) {Live.surfaces[i]=h.surface}
+                override fun surfaceDestroyed(h:SurfaceHolder) {Live.surfaces.remove(i,h.surface)}
+                override fun surfaceChanged(h:SurfaceHolder,format:Int,w:Int,height:Int) {Live.surfaces[i]=h.surface}
+            })
+            viewer.add(surface,((resources.displayMetrics.widthPixels-72.px())*9/16).coerceAtLeast(100.px()))
+        }
+        if(count>0) scroll.smoothScrollTo(0,0)
+    }
     private lateinit var manual: LinearLayout
     private lateinit var console: TextView
     private lateinit var progress: ProgressBar
@@ -241,6 +260,8 @@ class MainActivity : Activity() {
         progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { max=16 }
         live.add(progress,12.px(),12)
         tally=live.label("",14,muted)
+        viewer=column()
+        live.add(viewer)
         manual=column()
         live.add(manual)
         skipWait=live.action("End wait") { Live.endWait=true }
@@ -334,6 +355,8 @@ class MainActivity : Activity() {
         tools.action("Preview action chime") { Cues.action() }
         tools.label("Chimes use media volume and the active audio output.",13,muted)
         tools.add(single)
+        tools.action("Local only · Recovery and cold boot") { idle();begin("resume","offline") }
+        tools.action("RDT 1–11 · Review and test") { idle();begin("resume","rdt") }
         tools.label(BuildConfig.GITHUB_REPOSITORY,14,muted)
         update=tools.action("Check for updates") { idle(); checkUpdate() }
         downloadBar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { visibility=View.GONE }
@@ -416,6 +439,7 @@ class MainActivity : Activity() {
         val prepared=power && !restricted && (perms.toList()+Manifest.permission.WAKE_LOCK).all { checkSelfPermission(it)==0 }
         val home=!running && prepared && connected
         live.show(running)
+        updateViewer()
         chip.show(home && !results)
         controls.show(home && !results)
         telemetry.show(running || home && results)
@@ -443,12 +467,24 @@ class MainActivity : Activity() {
         val qid=q?.id ?: if (running) 1L else 0L
         if (qid!=questionId) {
             live.background=shape(Color.WHITE).apply { if(q!=null) setStroke(2.px(),Color.rgb(239,179,66)) }
+            playback?.stopPlayback();playback=null
             manual.removeAllViews()
             voiceLabel=null
             questionId=qid
             if (q!=null) {
                 manual.label("ACTION REQUIRED    ·    ${Live.stepId}",13,Color.rgb(154,81,0),true)
                 manual.label(q.text,16,ink,true)
+                Live.thumbnail?.let { image ->
+                    manual.add(ImageView(this).apply { setImageBitmap(image);adjustViewBounds=true },175.px())
+                }
+                Live.clip?.let { file ->
+                    val video=VideoView(this)
+                    playback=video
+                    manual.add(video,190.px())
+                    video.setMediaController(MediaController(this).apply { setAnchorView(video) })
+                    video.setVideoPath(file.absolutePath)
+                    video.setOnPreparedListener { video.start() }
+                }
                 Live.voice?.let { v ->
                     voiceLabel=manual.label("",14,teal,true)
                     v.listen()
@@ -459,11 +495,27 @@ class MainActivity : Activity() {
                         setPadding(8.px(),12.px(),8.px(),12.px())
                     }
                     manual.add(mode)
+                    val tuning=column()
+                    tuning.show(false)
+                    manual.action("Microphone tests & effects ▾") { tuning.show(tuning.visibility!=View.VISIBLE) }
+                    fun toggle(title:String,initial:Boolean,change:(Boolean)->Unit) {
+                        tuning.add(CheckBox(this).apply {
+                            text=title;isChecked=initial
+                            setOnCheckedChangeListener { _,value -> change(value) }
+                        })
+                    }
+                    tuning.label("Applies on the next press. PCM loopback plays locally only.",13,muted)
+                    toggle("Echo cancellation",v.useAec) { v.useAec=it }
+                    toggle("Noise suppression",v.useNs) { v.useNs=it }
+                    toggle("PCMA 16 kHz instead of 8 kHz",v.wide) { v.wide=it }
                     val mic=manual.action("Hold to talk",true) {}
                     fun permitted():Boolean {
                         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)==0) return true
                         requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),40)
                         return false
+                    }
+                    tuning.action("Record 3 s & play locally") {
+                        if(!v.recording && permitted()) v.talk(true,true)
                     }
                     mode.setOnCheckedChangeListener { _,ptt ->
                         v.recording=false
@@ -505,6 +557,7 @@ class MainActivity : Activity() {
         }
         Live.voice?.let { v ->
             voiceLabel?.text=v.error.ifBlank { when {
+                v.loopback -> "Local microphone check · Record and replay"
                 v.muted -> "Speaking · Phone speaker muted"
                 v.recording -> "Live two-way call"
                 v.played>0 -> "Listening · Microphone muted"

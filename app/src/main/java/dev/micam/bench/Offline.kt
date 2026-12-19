@@ -134,11 +134,12 @@ private fun Runner.ttl() {
         }
     }
 }
-private fun Runner.coldBoot() {
+fun Runner.coldBoot() {
     val ids=listOf("rejoin","info","motor","write","search","cached")
     if (ids.none { needed("T15.$it") }) return
     var acknowledged=false
     var deadline=0L
+    var reset:JSONObject?=null
     var declined=false
     for (id in ids) step("T15.$id") {
         if (declined) throw Skipped()
@@ -146,8 +147,38 @@ private fun Runner.coldBoot() {
         if (!acknowledged) {
             declined=true
             if (!hot.offline() && !manualOffline) goOffline()
+            fun uptime()=miio(d,"miIO.info").getJSONObject("reply").getJSONObject("result").getLong("uptime")
+            val before=uptime()
+            check(!disputed && hot.offline()) { "Verified boot needs an offline hotspot" }
+            val started=tick()
+            var onlineSeen=false
+            val watcher=kotlin.concurrent.thread {
+                while(!Thread.currentThread().isInterrupted) {
+                    if(!hot.offline()) onlineSeen=true
+                    try { Thread.sleep(750) } catch(_:InterruptedException){break}
+                }
+            }
+            try {
             ask("Measure camera 1 after an offline boot.\n1. Confirm mobile data stays off and hotspot stays on.\n2. Unplug camera 1 (DID ${d.did.takeLast(4)}), wait 10 seconds, then reconnect power.\n3. Tap Done as power returns.")
             checkOffline()
+            route.clear()
+            val limit=tick()+180000
+            while(tick()<limit) {
+                ensure()
+                if(onlineSeen) error("Upstream or hotspot changed during boot")
+                val after=runCatching { uptime() }.getOrNull()
+                if(after!=null) {
+                    trace(obj("before" to before,"after" to after))
+                    check(verifiedBoot(before,after,(tick()-started)/1000)) { "Uptime did not reset · $before → $after seconds" }
+                    reset=obj("before" to before,"after" to after)
+                    break
+                }
+                route.clear()
+                pause(1500)
+            }
+            check(reset!=null) { "No verified reboot in three minutes" }
+            } finally { watcher.interrupt();watcher.join() }
+            check(!onlineSeen)
             acknowledged=true
             declined=false
             route.clear()
@@ -182,7 +213,7 @@ private fun Runner.coldBoot() {
             else -> cachedTest(v.get("cold-${d.did}") ?: cached(d))
         }
         checkOffline()
-        result
+        result.put("verified_reset",reset)
     }
 }
 fun Runner.offline() {
@@ -197,6 +228,20 @@ fun Runner.offline() {
             goOffline()
             val result=soak(sessions,emptyList(),cfg.warm,true)
             trace(result)
+            val recovery=JSONArray()
+            sessions.forEachIndexed { i,s ->
+                if(s.metrics().optLong("age_ms")>15000 && hot.offline()) {
+                    s.close()
+                    val start=tick()
+                    try {
+                        val next=startReliable(i+1,quality(i+1),false,cached(camera(i+1)))
+                        try { recovery.put(next.metrics().put("camera",i+1).put("delay_ms",tick()-start)) }
+                        finally { next.close() }
+                    } catch(e:Paused) {throw e} catch(e:Skipped) {throw e}
+                    catch(e:Exception) { recovery.put(problem(e).put("camera",i+1)) }
+                }
+            }
+            result.put("post_soak_recovery",recovery)
             val uptimeChecks=cameras.mapIndexed { i,d ->
                 val a=before[i]
                 val b=uptime(d)
@@ -215,6 +260,7 @@ fun Runner.offline() {
             result
         }
     }
+    step("T13.recovery") { recoverLocal() }
     ttl()
     coldBoot()
 }
@@ -245,7 +291,10 @@ fun Runner.extras() {
                 out
             }
         }
-        for(cmd in listOf(6,1,11)) step(if(cmd==6) "T16.$n.rdt" else "T16.$n.read$cmd") {
+        step("T16.$n.matrix") { matrixTrial(n) }
+        step("T16.$n.thumbnail") { thumbnailTrial(n) }
+        step("T16.$n.clip") { clipTrial(n) }
+        for(cmd in listOf(6,11,1)) step(if(cmd==6) "T16.$n.rdt" else "T16.$n.read$cmd") {
             camera(n)
             online()
             val custom=cfg.rdt.takeIf { it.isNotBlank() }?.let { JSONObject(it) }

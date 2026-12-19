@@ -29,6 +29,10 @@ data class SettingsData(val cool: Int = 65, val dual: Int = 300, val warm: Int =
 data class Question(val text: String, val answers: List<String>, val id: Long = System.nanoTime())
 object Live {
     val skippedTests=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    @Volatile var previewCount=0
+    val surfaces=java.util.concurrent.ConcurrentHashMap<Int,android.view.Surface>()
+    @Volatile var thumbnail:android.graphics.Bitmap?=null
+    @Volatile var clip:java.io.File?=null
     @Volatile var feedbackKey=""
     @Volatile var talkCamera=1
     fun skipTest(test:String) {
@@ -153,6 +157,10 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
     fun needed(id: String):Boolean {
         if(!inScope(id,Live.talkCamera)) return false
         val row=initial[id]
+        if(only=="rdt") return id.matches(Regex("""T16\.[12]\.(clip|rdt|read11|read1|thumbnail|matrix)"""))
+        if (only=="offline") return id.startsWith("T15.") || id=="T13.recovery"
+        if (only.isEmpty() && id.endsWith(".rdt") && row!=null && !row.payload.contains("first_chunk_us")) return true
+        if (only.isEmpty() && id.startsWith("T15.") && row?.state=="PASS" && !row.payload.contains("verified_reset")) return true
         return when(only) {
             "failed" -> row?.state in setOf("FAILED","PARTIAL","SKIP")
             "" -> row?.state!="PASS" || (id.endsWith(".rdt") && !row.payload.contains("preview_hex"))
@@ -227,7 +235,8 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
         j.record(key,"RUNNING",obj("measurement" to label))
         try {
             ensure()
-            val result=block()
+            val result=if(id.startsWith("T13.") || id.startsWith("T14.") || id.startsWith("T15."))
+                monitored(id,block) else block()
             ensure()
             if (disputed && !result.has("cause")) result.flag(SKIP,"Offline state was manually overridden with conflicting network evidence","Repeat with only the hotspot active.")
             val state=if(result.has("cause")) "PARTIAL" else "PASS"
@@ -277,6 +286,12 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
                 try { restore(d); j.record(key,"PASS") }
                 catch (e: Exception) { j.record(key,"FAILED",problem(e)); Live.line("LED restoration pending for camera ${idx+1}") }
             }
+        }
+        if(only=="rdt") { extras();return }
+        if(only=="offline") {
+            step("T13.recovery") { recoverLocal() }
+            coldBoot()
+            return
         }
         identityAndLan()
         mediaTests()

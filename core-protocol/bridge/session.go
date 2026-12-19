@@ -358,6 +358,8 @@ func (s *Session) ProbeRDT(command int, body string) (string, error) {
 	}
 	p := le.AppendUint32(nil, uint32(command))
 	p = le.AppendUint32(p, uint32(len(body)))
+	started := time.Now()
+	var first int64
 	if e := s.conn.WriteRDT(seal(append(p, body...), s.key)); e != nil {
 		return "", e
 	}
@@ -367,6 +369,9 @@ func (s *Session) ProbeRDT(command int, body string) (string, error) {
 		chunk, e := s.conn.ReadRDT(deadline)
 		if e != nil {
 			return "", e
+		}
+		if count == 1 {
+			first = time.Since(started).Microseconds()
 		}
 		plain, e := unseal(chunk, s.key)
 		if e != nil || len(plain) > 2048 {
@@ -384,7 +389,7 @@ func (s *Session) ProbeRDT(command int, body string) (string, error) {
 			if len(result) < 20 && size > 0 {
 				continue
 			}
-			return encode(object{"command": 1, "status": le.Uint32(result[8:]), "bytes": size, "sampled": len(result) - 12, "mp4": bytes.Contains(result[12:], []byte("ftyp")), "partial_read": true}), nil
+			return encode(object{"first_chunk_us": first, "total_us": time.Since(started).Microseconds(), "command": 1, "status": le.Uint32(result[8:]), "bytes": size, "sampled": len(result) - 12, "mp4": bytes.Contains(result[12:], []byte("ftyp")), "partial_read": true}), nil
 		}
 		if size > 4<<20 || len(result) > size+12 {
 			return "", fmt.Errorf("inconsistent RDT size")
@@ -393,14 +398,14 @@ func (s *Session) ProbeRDT(command int, body string) (string, error) {
 			if command == 6 {
 				data := result[12:]
 				sample := data[:min(512, len(data))]
-				out := object{"command": 6, "bytes": size, "chunks": count, "status": le.Uint32(result[8:]), "header_hex": hex.EncodeToString(result[:12]), "preview_hex": hex.EncodeToString(sample), "preview_ascii": printable(sample)}
+				out := object{"first_chunk_us": first, "total_us": time.Since(started).Microseconds(), "command": 6, "bytes": size, "chunks": count, "status": le.Uint32(result[8:]), "header_hex": hex.EncodeToString(result[:12]), "preview_hex": hex.EncodeToString(sample), "preview_ascii": printable(sample)}
 				if size >= 8 && size%8 == 0 {
 					out["candidate_records"] = size / 8
 					out["first_start_le"] = le.Uint32(data)
 				}
 				return encode(out), nil
 			}
-			return encode(object{"command": command, "bytes": size, "chunks": count, "status": le.Uint32(result[8:]), "json": json.Valid(result[12:])}), nil
+			return encode(object{"first_chunk_us": first, "total_us": time.Since(started).Microseconds(), "command": command, "bytes": size, "chunks": count, "status": le.Uint32(result[8:]), "json": json.Valid(result[12:])}), nil
 		}
 	}
 	return "", fmt.Errorf("RDT response exceeded limit")

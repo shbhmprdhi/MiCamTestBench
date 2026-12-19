@@ -162,6 +162,10 @@ class Journal private constructor(context: Context) {
                 return
             }
         }
+        if(e.state in setOf("PASS","PARTIAL")) {
+            val best="best/${e.key}"
+            if(e.state=="PASS" || last[best]?.state!="PASS") last[best]=e
+        }
         last[e.key]=e
     }
     @Synchronized fun fresh() {

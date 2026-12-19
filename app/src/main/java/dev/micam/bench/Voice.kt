@@ -20,6 +20,11 @@ class Voice(private val s: Session) : AutoCloseable {
     @Volatile var sent=0
     @Volatile var error=""
     @Volatile private var closed=false
+    @Volatile var useAec=true
+    @Volatile var useNs=true
+    @Volatile var wide=false
+    @Volatile var loopback=false
+    val trials=java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
     @Volatile var muted=false
     @Volatile var aec=false
     @Volatile var ns=false
@@ -72,9 +77,12 @@ class Voice(private val s: Session) : AutoCloseable {
         }
     }
     @SuppressLint("MissingPermission")
-    @Synchronized fun talk(ptt:Boolean) {
+    @Synchronized fun talk(ptt:Boolean,local:Boolean=false) {
         if(closed || speaker?.isAlive==true) return
-        muted=ptt
+        val rate=if(wide) 16000 else 8000
+        val baseline=sent
+        loopback=local
+        muted=ptt || local
         recording=true
         error=""
         speaker=thread {
@@ -85,38 +93,67 @@ class Voice(private val s: Session) : AutoCloseable {
             try {
                 val channel=AudioFormat.CHANNEL_IN_MONO
                 val encoding=AudioFormat.ENCODING_PCM_16BIT
-                val input=AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,8000,channel,
-                    encoding,maxOf(3200,AudioRecord.getMinBufferSize(8000,channel,encoding)))
+                val input=AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,rate,channel,
+                    encoding,maxOf(3200,AudioRecord.getMinBufferSize(rate,channel,encoding)))
                 mic=input
-                check(input.state==AudioRecord.STATE_INITIALIZED && input.sampleRate==8000 &&
-                    input.channelCount==1 && input.audioFormat==encoding) { "8 kHz mono PCM unavailable" }
+                check(input.state==AudioRecord.STATE_INITIALIZED && input.sampleRate==rate &&
+                    input.channelCount==1 && input.audioFormat==encoding) { "Requested mono PCM unavailable" }
                 fun attach(create:()->AudioEffect?):Boolean = runCatching {
                     val effect=create() ?: return@runCatching false
                     effects.add(effect)
                     effect.enabled=true
                     effect.enabled
                 }.getOrDefault(false)
-                aec=attach { AcousticEchoCanceler.create(input.audioSessionId) }
-                ns=attach { NoiseSuppressor.create(input.audioSessionId) }
+                aec=useAec && attach { AcousticEchoCanceler.create(input.audioSessionId) }
+                ns=useNs && attach { NoiseSuppressor.create(input.audioSessionId) }
                 if(!recording || closed) return@thread
+                if(local) {
+                    val sample=ShortArray(rate*3)
+                    input.startRecording()
+                    var pos=0
+                    while(pos<sample.size && recording && !closed) {
+                        val len=input.read(sample,pos,minOf(rate/50,sample.size-pos))
+                        check(len>0)
+                        pos+=len
+                    }
+                    input.stop()
+                    if(recording && !closed) {
+                        val track=AudioTrack.Builder().setAudioFormat(AudioFormat.Builder().setSampleRate(rate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(encoding).build())
+                            .setBufferSizeInBytes(maxOf(rate,AudioTrack.getMinBufferSize(rate,4,encoding))).build()
+                        try {
+                            track.play()
+                            var offset=0
+                            while(recording && !closed && offset<pos) {
+                                val n=track.write(sample,offset,minOf(rate/50,pos-offset))
+                                check(n>0)
+                                offset+=n
+                            }
+                            val until=tick()+900
+                            while(recording && !closed && track.playbackHeadPosition<pos && tick()<until) Thread.sleep(10)
+                        } finally { track.release() }
+                    }
+                    sample.fill(0)
+                    return@thread
+                }
                 requested=true
                 check((s.request(0x106).optJSONObject("reply")?.optInt("ret",0) ?: 0)==0)
                 if(!recording || closed) return@thread
                 input.startRecording()
                 started=SystemClock.elapsedRealtimeNanos()
                 var next=started+20_000_000L
-                val pcm=ShortArray(160)
+                val pcm=ShortArray(rate/50)
                 while(recording && !closed) {
                     var offset=0
-                    while(offset<160 && recording) {
-                        val count=input.read(pcm,offset,160-offset)
+                    while(offset<pcm.size && recording) {
+                        val count=input.read(pcm,offset,pcm.size-offset)
                         check(count>0) { "Microphone read $count" }
                         offset+=count
                     }
                     while(recording && SystemClock.elapsedRealtimeNanos()<next)
                         LockSupport.parkNanos(next-SystemClock.elapsedRealtimeNanos())
                     if(!recording || closed) break
-                    val frame=ByteArray(160) {
+                    val frame=ByteArray(pcm.size) {
                         val value=pcm[it].toInt()
                         peak=maxOf(peak,kotlin.math.abs(value))
                         alaw(value)
@@ -133,6 +170,9 @@ class Voice(private val s: Session) : AutoCloseable {
                 effects.forEach { runCatching { it.release() } }
                 mic?.release()
                 if(requested) runCatching { s.request(0x108,"",0) }.onFailure { error="Speaker stop unconfirmed" }
+                trials.add(obj("local_loopback" to local,"rate" to rate,"frame_bytes" to rate/50,
+                    "aec" to aec,"noise_suppression" to ns,"ptt" to ptt,"sent" to sent-baseline,"error" to error))
+                loopback=false
                 recording=false
                 muted=false
             }
@@ -153,7 +193,7 @@ fun Runner.voiceCheck(n:Int)=withStream(n) { session ->
         Live.voice=null
         voice.close()
     }
-    val data=obj("sent" to voice.sent,"played" to voice.played,"codec" to "PCMA8","frame_bytes" to 160,
+    val data=obj("sent" to voice.sent,"played" to voice.played,"codec" to "PCMA","trials" to org.json.JSONArray(voice.trials.toList()),
         "packets_per_second" to if(voice.activeNs>0) voice.sent*1e9/voice.activeNs else 0,
         "aec" to voice.aec,"ns" to voice.ns,"pcm_peak" to voice.peak,"ptt_frames" to voice.pttPackets,
         "live_frames" to voice.livePackets,"error" to voice.error)

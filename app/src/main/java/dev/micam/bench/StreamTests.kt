@@ -50,10 +50,22 @@ fun Runner.close(s: Session, abrupt: Boolean=false) {
 }
 fun Runner.withStream(n: Int,transport: String="udp",block: (Session)->JSONObject): JSONObject {
     val s=open(n,transport)
-    try { return block(s) } finally { close(s) }
+    try { return block(s) } finally {
+        if(key.startsWith("T16.")) s.close()
+        else runCatching { close(s) }.onFailure { trace(obj("teardown_warning" to it.message)) }
+    }
 }
 fun Runner.frames(s: Session, q: Long, decode: Boolean=false, timeout: Long=8500): JSONObject {
-    s.start(q,decode)
+    try { s.start(q,decode) } catch (e:Exception) {
+        if(key.startsWith("T12.") || key.startsWith("T14.") || key.startsWith("T15.") ||
+            !e.message.orEmpty().contains("ACK")) throw e
+        trace(problem(e).put("phase","video start"))
+        pause(650)
+        if(s.metrics().optInt("frames")==0) {
+            ensure()
+            s.start(q,decode)
+        }
+    }
     val end=tick()+timeout
     while(tick()<end) {
         pause(140)
@@ -209,9 +221,8 @@ fun Runner.pair(decode: Boolean, block: (List<Session>,List<Decode>)->JSONObject
     try {
         for (n in 1..2) {
             val q=verified(n)
-            val s=open(n)
+            val s=startReliable(n,q,decode)
             streams+=s
-            frames(s,q,decode)
             if (decode) decoders+=Decode(s,false)
         }
         return block(streams,decoders)
@@ -273,7 +284,7 @@ fun Runner.soak(streams: List<Session>, decoders: List<Decode>, seconds: Int, of
     val out=obj("elapsed_ms" to elapsed,"survival" to JSONArray(survival),"initial" to JSONArray(initial),"final" to JSONArray(final),"decode" to JSONArray(decoders.map { it.stats() }),
         "resource_delta" to diff,"max_frame_age_ms" to worst,"internet_returned" to lostInternetCondition,"early_stop" to interrupted)
     val invalid=final.any { it.optInt("width")!=2304 || it.optInt("height")!=1296 || it.optString("error").isNotEmpty() || it.optInt("stalls")>0 }
-    val decodeFailed=decoders.any { it.stats().let { s -> s.optInt("images")==0 || s.optString("error").isNotEmpty() } }
+    val decodeFailed=decoders.any { it.stats().let { s -> !it.hardware || s.optInt("images")==0 || s.optString("error").isNotEmpty() } }
     if (interrupted || invalid || worst>2000 || lostInternetCondition || decodeFailed)
         out.flag(when { interrupted -> SKIP; decodeFailed -> OS; else -> FAIL },
             "Incomplete dual 2K run, stall, decoder limitation or network change. Inspect final counters.",
@@ -325,6 +336,9 @@ fun Runner.mediaTests() {
             out
         } }
     }
+    for(n in 1..2) step("T10.$n.preset") { presetTrial(n) }
+    step("T11.single") { preview(1) }
+    step("T11.preview") { preview(2) }
     step("T11.dual") { pair(true) { streams,decoders -> soak(streams,decoders,cfg.dual,false) } }
     for (kind in listOf("clean","hard","second")) step("T12.$kind") { sessionLimit(kind) }
 }

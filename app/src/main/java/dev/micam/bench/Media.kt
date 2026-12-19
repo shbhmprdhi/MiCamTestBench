@@ -44,7 +44,7 @@ fun resources(c: Context): JSONObject {
         "thermal" to c.getSystemService(PowerManager::class.java)!!.currentThermalStatus)
 }
 
-class Decode(private val session: Session, private val motion: Boolean) : Closeable {
+class Decode(private val session: Session, private val motion: Boolean, private val surface:android.view.Surface?=null) : Closeable {
     @Volatile private var active = true
     @Volatile private var failure = ""
     @Volatile private var codecName = ""
@@ -59,6 +59,8 @@ class Decode(private val session: Session, private val motion: Boolean) : Closea
     private var issued = 0L
     private var first = 0L
     private var moved = 0L
+    @Volatile var hardware=false
+    @Volatile private var stage="prepare"
     private val attempts=java.util.concurrent.CopyOnWriteArrayList<String>()
     private val worker = thread(name = "hevc-drain") {
         try { decode() } catch (e: Exception) { if (active) failure = e.stackTraceToString().take(1800) }
@@ -77,13 +79,13 @@ class Decode(private val session: Session, private val motion: Boolean) : Closea
         }
         val keyframe=idr ?: error("Missing HEVC VPS/SPS/PPS or IDR after 16 seconds")
         val csd=parameters.getValue(32)+parameters.getValue(33)+parameters.getValue(34)
-        val candidates=decoders().filter { it.isHardwareAccelerated &&
+        val candidates=decoders().filter { (it.isHardwareAccelerated || it.isSoftwareOnly) &&
             it.getCapabilitiesForType(HEVC).videoCapabilities?.isSizeSupported(2304,1296)==true &&
             !it.name.endsWith(".secure") }.sortedBy {
                 when(it.name) {
                     "c2.qti.hevc.decoder.low_latency" -> 0
                     "c2.qti.hevc.decoder" -> 1
-                    else -> 2
+                    else -> if(it.isHardwareAccelerated) 2 else 3
                 }
             }
         for (info in candidates) {
@@ -92,7 +94,10 @@ class Decode(private val session: Session, private val motion: Boolean) : Closea
                 if(!active) return
                 try { pump(info,fast,csd,keyframe); return }
                 catch(e:Exception) {
-                    attempts.add("${info.name} low=$fast · ${e.javaClass.simpleName} ${e.message}")
+                    val diag=(e as? MediaCodec.CodecException)?.let {
+                        "${it.diagnosticInfo} code=${it.errorCode} recoverable=${it.isRecoverable} transient=${it.isTransient}"
+                    }.orEmpty()
+                    attempts.add("${info.name} low=$fast · $stage $diag ${e.javaClass.simpleName} ${e.message}")
                     if(images>0) throw e
                 }
             }
@@ -102,16 +107,21 @@ class Decode(private val session: Session, private val motion: Boolean) : Closea
 
     private fun pump(info:MediaCodecInfo,fast:Boolean,csd:ByteArray,keyframe:ByteArray) {
         lowLatency=fast
+        hardware=info.isHardwareAccelerated
+        stage="create"
         codecName = info.name
         val format=MediaFormat.createVideoFormat(HEVC,2304,1296).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+            if(surface==null) setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
             setByteBuffer("csd-0",java.nio.ByteBuffer.wrap(csd))
             if(fast) setInteger(MediaFormat.KEY_LOW_LATENCY,1)
         }
         val codec=MediaCodec.createByCodecName(info.name)
         try {
-            codec.configure(format,null,null,0)
+            stage="configure"
+            codec.configure(format,surface,null,0)
+            stage="start"
             codec.start()
+            stage="drain"
             var firstFrame:ByteArray?=keyframe
             val deadline=tick()+4500
             val meta = MediaCodec.BufferInfo()
@@ -131,12 +141,15 @@ class Decode(private val session: Session, private val motion: Boolean) : Closea
                     val i = codec.dequeueOutputBuffer(meta,1000)
                     if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue
                     if (i < 0) break
+                    if(meta.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG!=0 || meta.size==0) {
+                        codec.releaseOutputBuffer(i,false)
+                        continue
+                    }
                     totalUs += (System.nanoTime()/1000 - meta.presentationTimeUs).coerceAtLeast(0)
                     rendered++
                     try {
-                        if(meta.size>0 && meta.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG==0)
-                            readLuma(codec,i,meta)
-                    } finally { codec.releaseOutputBuffer(i,false) }
+                        if(surface==null) readLuma(codec,i,meta) else images++
+                    } finally { codec.releaseOutputBuffer(i,surface!=null) }
                 }
             }
         } finally {
@@ -205,7 +218,7 @@ class Decode(private val session: Session, private val motion: Boolean) : Closea
         return obj("start_ms" to first-issued,"stop_ms" to moved-issued,
             "signed_px" to shift*24,"grid_spacing_px" to 24,"method" to "luma SAD, 350 ms settle")
     }
-    fun stats() = obj("output_mode" to "ByteBuffer","attempts" to JSONArray(attempts.toList()),"hardware_codec" to codecName,"low_latency" to lowLatency,"queued" to queued,
+    fun stats() = obj("hardware" to hardware,"output_mode" to if(surface==null) "ByteBuffer" else "SurfaceView","attempts" to JSONArray(attempts.toList()),"hardware_codec" to codecName,"low_latency" to lowLatency,"queued" to queued,
         "output" to rendered,"images" to images,"dropped" to dropped,
         "mean_decode_us" to if(rendered>0) totalUs/rendered else null,"error" to failure)
     override fun close() { active=false; worker.join(1500) }

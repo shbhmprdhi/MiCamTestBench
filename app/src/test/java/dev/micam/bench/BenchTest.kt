@@ -116,4 +116,22 @@ class BenchTest {
         assertEquals(0,ledger.resolved)
         assertTrue(ledger.summary().getJSONArray("operator_feedback").toString().contains("echo"))
     }
+
+    @Test fun bootProofRequiresDecreasedRecentUptime() {
+        assertFalse(verifiedBoot(29000,29706,10))
+        assertFalse(verifiedBoot(29000,26000,30))
+        assertTrue(verifiedBoot(29000,22,33))
+        assertFalse(verifiedBoot(10,-1,30))
+    }
+    @Test fun commandCoverageAndHistory() {
+        val k="T16.1.matrix"
+        val pass=Event(11,"sample",1,k,"PASS",obj("probes" to JSONArray().put(obj("command" to 2,"state" to "complete"))).toString())
+        val current=Ledger(needs,mapOf(k to pass)).summary().getJSONArray("rdt_command_coverage")
+        assertEquals((1..11).toList(),current.objects().map { it.getInt("command") })
+        assertEquals("complete",current.getJSONObject(1).getJSONArray("cameras").getJSONObject(0).getString("state"))
+        val latest=pass.copy(seq=15,state="SKIP",payload="{}")
+        val report=Ledger(needs,mapOf(k to latest,"best/$k" to pass)).summary()
+        assertEquals(11L,report.getJSONArray("best_previous_evidence").getJSONObject(0).getLong("seq"))
+        assertEquals(0,report.getJSONObject("main_project_readiness").getInt("resolved_requirements"))
+    }
 }

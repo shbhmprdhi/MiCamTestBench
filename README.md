@@ -8,9 +8,28 @@ A green build verifies software, packaging and signing. Only an on-device report
 
 ## Upgrade from earlier versions
 
-Install v0.1.3 over the original APK without uninstalling or clearing storage. The application ID, signing certificate, database schema, encryption alias and saved run identifiers stay unchanged. Use **Resume remaining & failed tests** on the home screen to include new measurements as well as incomplete ones. The narrower results filter repeats only recorded failures, partial results and skips. Select a single test from the gear sheet. Review the original ZIP separately for evidence from before the update.
+Install v0.1.4 over the original APK without uninstalling or clearing storage. The application ID, signing certificate, database schema, encryption alias and saved run identifiers stay unchanged. Use **Resume remaining & failed tests** on the home screen to include new measurements as well as incomplete ones. The narrower results filter repeats only recorded failures, partial results and skips. Select a single test from the gear sheet. Review the original ZIP separately for evidence from before the update.
 
 The top badges show the hotspot address and validated cellular or Wi-Fi upstream independently. Offline steps advance automatically when the hotspot remains available without validated upstream. A manual override always records the observed networks and advances. Conflicting evidence keeps the result partial. No external connectivity probe runs during offline timings.
+
+### Validation and RDT in v0.1.4
+
+**Settings → RDT 1–11** runs the SD checks independently on the selected cameras. The app requests confirmation before exploratory calls. Back up recordings before testing. Unmapped commands could change device state or erase data. Skip the unknown group if the risk is unacceptable.
+
+| ID | Input and evidence |
+| --- | --- |
+| 1 | Recording start from command 6. Header sample and separate optional full transfer up to 64 MiB, file length, SHA-256 readback, track inspection, seek and playback review |
+| 5 | Experimental little-endian recording start. Up to 2 MiB, image bounds, decode timing, MIME and visual review |
+| 6 | Empty request, timeline length, first 512 bytes and candidate record count |
+| 11 | Empty JSON object or the configured event filter |
+| 2, 3, 4, 7, 8, 9, 10 | Unknown semantics. Opt in separately per camera to send one empty-body request per ID on separate TCP sessions. Six-second response timeout and 1 MiB capture ceiling. Only metadata and digests are logged. |
+
+The summary includes rdt_command_coverage for IDs 1 through 11. First-chunk and total times are in microseconds where available. Timeouts cannot distinguish a missing argument from an unsupported ID. A successful reply alone cannot establish semantics. Media is never included in the ZIP. Downloaded recordings use private cache and are deleted after review. A hash comparison checks transfer-to-disk consistency, not authenticity.
+
+- T09 includes a local three-second PCM recording and replay, independent echo and noise controls, and 8/16 kHz A-law comparisons. Open Microphone tests & effects during a call. The recording stays in memory.
+- T10 checks bounded relative return to a sampled PTZ position. Native absolute commands are still unknown. T11 offers single and dual SurfaceView previews and reports codec failures and software fallback separately from hardware success.
+- Local only runs cached recovery and cold boot from a saved selection and tickets. Keep cellular and upstream Wi-Fi off. T15 requires lower, recent camera uptime after power cycling. Earlier unverified T15 passes are scheduled for revalidation. Network snapshots accompany offline measurements. A failed soak remains flagged even when cached recovery succeeds.
+- Prior successful or partial measurements remain in best_previous_evidence if superseded. The latest result determines readiness.
 
 ### Session controls in v0.1.3
 
@@ -139,10 +158,10 @@ After a successful main build, publish the next unused semantic version from the
 ```bash
 git switch main
 git pull --ff-only
-git tag v0.1.4
-git push origin v0.1.4
+git tag v0.1.5
+git push origin v0.1.5
 ```
 
-Version tags must match `vMAJOR.MINOR.PATCH`. The maintenance `Release v0.1.3` commit on main bootstraps that single tag in the publishing job. Future tags trigger the same signing and publishing checks. The job publishes `MiCamTestBench-v<version>.apk` and `SHA256SUMS.txt`, downloads both again and compares the published bytes with the signed artifact.
+Version tags must match `vMAJOR.MINOR.PATCH`. The maintenance `Release v0.1.4` commit on main bootstraps that single tag in the publishing job. Future tags trigger the same signing and publishing checks. The job publishes `MiCamTestBench-v<version>.apk` and `SHA256SUMS.txt`, downloads both again and compares the published bytes with the signed artifact.
 
 `GITHUB_RUN_NUMBER` supplies `BuildConfig.VERSION_CODE`. Keep this workflow's run history continuous. A rerun retains the same code. `GITHUB_REPOSITORY` and `GITHUB_SHA` supply the repository and revision at build time. The app queries the public latest release without a PAT, presents the notes and checks the version code, asset size, published digest when present, package name, version and installed signer before opening Android's installer. Allow installs from this app only when prompted during an update.
