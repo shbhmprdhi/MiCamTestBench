@@ -93,9 +93,11 @@ private fun Runner.audio(n: Int) = withStream(n) { s ->
         else -> ""
     }
     m.put("format_response",reported)
-    if (codec=="unknown" || advertised.isBlank()) m.flag(FAIL,"Could not compare a format reply with measured codec",
+    if(codec=="opus_40ms") m.put("spec_hint","Opus 16 kHz mono · model specification, not measured PCM rate")
+    if (codec=="unknown" || (advertised.isBlank() && reported.optString("format_hex").isBlank())) m.flag(FAIL,"Could not compare a format reply with measured codec",
         "Repeat T08 with a stable stream, then inspect packet size and the 0x10C response.")
-    else m.put("mismatch",!codec.startsWith(advertised))
+    else if(advertised.isNotEmpty()) m.put("mismatch",!codec.startsWith(advertised,true))
+    else m.put("advertised","binary · compare raw 0x10C with observed frames")
     m
 }
 
@@ -108,7 +110,7 @@ private fun Runner.talk(n: Int): JSONObject {
         val trials=JSONArray()
         var clean=false
         var full=false
-        val order=(listOf(codec).filter { it in options } + options).distinct()
+        val order=(listOf(if(codec=="opus_40ms") "PCMA8" else codec).filter { it in options } + options).distinct()
         for ((index,mode) in order.withIndex()) {
             if (index>0 && ask("Camera $n · Try the next codec $mode for the same short tone?",listOf("Play","End sweep"))=="End sweep") break
             val packets=try { tone(mode) } catch (e: Exception) {
@@ -140,7 +142,14 @@ private fun Runner.talk(n: Int): JSONObject {
             if (clean) break
         }
         val out=obj("detected" to codec,"trials" to trials,"clean" to clean,"full_duplex" to full)
-        if (!clean || !full || codec !in options || trials.objects().any { it.has("cause") })
+        val voice=Voice(s)
+        Live.voice=voice
+        val verdict=try {
+            ask("Verify voice with camera $n.\n1. Use headphones and tap Listen. Check camera sound.\n2. Record a five-second message. Listen at the camera.\n3. Confirm both directions. Audio stays in memory.",listOf("Both directions clear","Audio failed"))
+        } finally { Live.voice=null; voice.close() }
+        val verified=voice.sent>0 && voice.played>0 && verdict=="Both directions clear" && voice.error.isBlank()
+        out.put("voice_verified",verified).put("played",voice.played).put("sent",voice.sent).put("voice_error",voice.error)
+        if (!clean || !full || !verified || codec=="unknown")
             out.flag(FW,"Incomplete duplex or codec confirmation","Inspect individual speaker attempts and repeat with a verified T08 format.")
         out
     }
@@ -163,7 +172,9 @@ private fun Runner.ptz(n: Int, path: String): JSONObject {
             try {
                 frames(session,quality(n),true)
                 decoder=Decode(session,true)
-                pause(2600)
+                val deadline=tick()+14000
+                while(decoder.rendered<4 && decoder.stats().optString("error").isBlank() && tick()<deadline) pause(150)
+                pause(550)
             } catch (e: Paused) { throw e } catch (e: Exception) { trace(problem(e)) }
         }
         val moves=JSONArray()
@@ -234,6 +245,7 @@ fun Runner.soak(streams: List<Session>, decoders: List<Decode>, seconds: Int, of
             if (Live.endWait) { interrupted=true; break }
             if (offline && !hot.offline()) lostInternetCondition=true
             val now=streams.map { it.metrics() }
+            Live.meters=now.mapIndexed { i,m -> "Camera ${i+1}   %.1f fps   %.0f kbps   ${decoders.getOrNull(i)?.rendered ?: m.optInt("frames")} frames".format(m.optDouble("fps",0.0),m.optDouble("kbps",0.0)) }.joinToString("\n")
             worst=maxOf(worst,now.maxOf { it.optLong("age_ms") })
             Live.message="$key · ${(deadline-tick())/1000}s left · ${now.joinToString(" / ") { "%.1f fps".format(it.optDouble("fps",0.0)) }}"
             if (tick()>=next) {
@@ -250,7 +262,7 @@ fun Runner.soak(streams: List<Session>, decoders: List<Decode>, seconds: Int, of
     val out=obj("initial" to JSONArray(initial),"final" to JSONArray(final),"decode" to JSONArray(decoders.map { it.stats() }),
         "resource_delta" to diff,"max_frame_age_ms" to worst,"internet_returned" to lostInternetCondition,"early_stop" to interrupted)
     val invalid=final.any { it.optInt("width")!=2304 || it.optInt("height")!=1296 || it.optString("error").isNotEmpty() || it.optInt("stalls")>0 }
-    val decodeFailed=decoders.any { it.stats().let { s -> s.optInt("images")==0 || s.optString("error").isNotEmpty() || !s.optBoolean("low_latency") } }
+    val decodeFailed=decoders.any { it.stats().let { s -> s.optInt("images")==0 || s.optString("error").isNotEmpty() } }
     if (interrupted || invalid || worst>2000 || lostInternetCondition || decodeFailed)
         out.flag(when { interrupted -> SKIP; decodeFailed -> OS; else -> FAIL },
             "Incomplete dual 2K run, stall, decoder limitation or network change. Inspect final counters.",
@@ -284,7 +296,75 @@ fun Runner.mediaTests() {
     }
     for(n in 1..2) step("T08.$n.format") { audio(n) }
     for(n in 1..2) step("T09.$n.talk") { camera(n); talk(n) }
-    for(n in 1..2) for(p in listOf("miss","miio")) step("T10.$n.$p") { ptz(n,p) }
+    for(n in 1..2) {
+        step("T10.$n.idle") { motorMatrix(n,false) }
+        step("T10.$n.miss") { ptz(n,"miss") }
+        step("T10.$n.miio") { withStream(n) { session ->
+            frames(session,quality(n))
+            val out=motorMatrix(n,true)
+            val after=session.metrics()
+            out.put("after",after)
+            if(after.optLong("age_ms")>2000 || after.optString("error").isNotBlank())
+                out.flag(FAIL,"Stream lost during motor probes","Repeat with a stable CS2 connection.")
+            out
+        } }
+    }
     step("T11.dual") { pair(true) { streams,decoders -> soak(streams,decoders,cfg.dual,false) } }
     for (kind in listOf("clean","hard","second")) step("T12.$kind") { sessionLimit(kind) }
+}
+
+private fun Runner.motorMatrix(n:Int,streaming:Boolean):JSONObject {
+    val d=camera(n)
+    val results=JSONArray()
+    val map=runCatching {
+        v.get("spec-${d.did}")?.optJSONArray("actions") ?: specification(d).also {
+            v.put("spec-${d.did}",it)
+        }.getJSONArray("actions")
+    }
+    val actions=map.getOrNull()?.objects().orEmpty()
+    fun probe(method:String,params:Any) {
+        ensure()
+        checkMotor()
+        val record=obj("method" to method,"params" to params,"streaming" to streaming)
+        trace(record)
+        val start=tick()
+        try {
+            val response=miio(d,method,params)
+            val result=response.getJSONObject("reply").get("result")
+            val ack=when(result) {
+                is JSONObject -> result.optInt("code",result.optInt("ret",-1))==0
+                is JSONArray -> result.optString(0) in listOf("ok","OK","0")
+                else -> result.toString() in listOf("ok","OK","0")
+            }
+            record.put("response",response).put("ack",ack)
+        } catch(e:Exception) { record.put("error",problem(e)) }
+        record.put("elapsed_ms",tick()-start)
+        results.put(record); trace(record)
+        pause((3400-(tick()-start)).coerceAtLeast(0))
+    }
+    for (shape in listOf("object","array")) for (op in 1..2)
+        probe("set_motor",if(shape=="object") obj("operation" to op) else JSONArray().put(op))
+    var tested=0
+    for (act in actions) {
+        val inputs=act.getJSONArray("in")
+        val type=act.getString("action")
+        for(direction in listOf("left","right")) {
+            val args=JSONArray()
+            if(inputs.length()==0 && type=="move-$direction") Unit
+            else if (inputs.length()==1 && type in listOf("move","motor-control","move-motor","ptz-control","motor","pan-tilt")) {
+                val value=act.optJSONArray("values")?.objects()?.firstOrNull {
+                    it.optString("description").lowercase() in listOf(direction,"move $direction")
+                } ?: continue
+                args.put(value.get("value"))
+            } else continue
+            probe("action",obj("did" to d.did,"siid" to act.getInt("siid"),"aiid" to act.getInt("aiid"),"in" to args))
+            tested++
+        }
+    }
+    val out=obj("streaming" to streaming,"attempts" to results,"motor_actions" to JSONArray(actions),
+        "action_queries" to tested,"spec_error" to map.exceptionOrNull()?.message)
+    if(map.isFailure || (actions.isNotEmpty() && tested==0) || results.objects().any { !it.optBoolean("ack") })
+        out.flag(FAIL,"Motor probes incomplete or unacknowledged. A timeout does not prove lack of support.",
+            "Compare the raw replies and observed motion with MISS 0x112. Verify any unmapped MIoT direction enum.")
+    return out
 }

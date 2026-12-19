@@ -70,9 +70,13 @@ private fun Runner.online() {
     if (!hot.online()) ask("A fresh cloud ticket is required.\n1. Keep the hotspot on.\n2. Restore mobile data and wait for internet validation.",detect={ hot.online() })
 }
 private fun Runner.goOffline() {
-    ask("Measure operation without cloud access.\n1. Turn mobile data OFF. Leave the hotspot ON.\n2. Disable other internet connections. Do not use airplane mode.\n3. Keep both cameras powered.",detect={ hot.offline() })
+    val answer=ask("Measure operation without cloud access.\n1. Turn mobile data OFF. Leave the hotspot ON.\n2. Disable other internet connections. Do not use airplane mode.\n3. Keep both cameras powered.",choices=listOf("Mobile Data is OFF — Proceed Anyway"),detect={ hot.offline() })
+    manualOffline=answer!="Detected"
+    disputed=manualOffline && !hot.offline()
+    trace(obj("network" to hot.snapshot(),"manual_override" to manualOffline))
 }
 private fun Runner.checkOffline() {
+    if(manualOffline){ if(!hot.offline()) disputed=true; return }
     check(hot.offline()) { "Internet returned or the hotspot disappeared. Offline measurement invalid." }
 }
 private fun Runner.cachedTest(t: JSONObject): JSONObject {
@@ -88,6 +92,7 @@ private fun Runner.cachedTest(t: JSONObject): JSONObject {
 private fun Runner.ttl() {
     val pending=cfg.checkpoints.filter { needed("T14.$it") }
     if (pending.isEmpty()) return
+    manualOffline=false; disputed=false
     var t: JSONObject?=null
     var zero=0L
     var setupError: Exception?=null
@@ -140,7 +145,7 @@ private fun Runner.coldBoot() {
         val d=camera(1)
         if (!acknowledged) {
             declined=true
-            if (!hot.offline()) goOffline()
+            if (!hot.offline() && !manualOffline) goOffline()
             ask("Measure camera 1 after an offline boot.\n1. Confirm mobile data stays off and hotspot stays on.\n2. Unplug camera 1 (DID ${d.did.takeLast(4)}), wait 10 seconds, then reconnect power.\n3. Tap Done as power returns.")
             checkOffline()
             acknowledged=true
@@ -199,6 +204,22 @@ fun Runner.offline() {
     coldBoot()
 }
 fun Runner.extras() {
+    step("T16.plugin") {
+        online()
+        val attempts=JSONArray()
+        for (version in listOf(10070L,10100L,10120L)) for (india in listOf(true,false)) {
+            ensure()
+            val attempt=obj("api_version" to version,"region" to if (india) "IN" else "omitted")
+            try {
+                val findings=JSONObject(bridge.Bridge.plugin(cams.auth().toString(),version,india))
+                trace(attempt)
+                if (findings.optInt("hits")>0) return@step findings.put("request",attempt)
+                attempt.put("files",findings.optInt("files"))
+            } catch(e: Exception) { attempt.put("error",e.message) }
+            trace(attempt); attempts.put(attempt)
+        }
+        obj("attempts" to attempts).flag(APP,"No readable matching plugin snippets","Verify the account, region, plugin version and packaging.")
+    }
     for(n in 1..2) {
         step("T16.$n.device") {
             camera(n)
@@ -209,15 +230,24 @@ fun Runner.extras() {
                 out
             }
         }
-        step("T16.$n.rdt") {
+        for(cmd in listOf(6,1,11)) step(if(cmd==6) "T16.$n.rdt" else "T16.$n.read$cmd") {
             camera(n)
             online()
             val custom=cfg.rdt.takeIf { it.isNotBlank() }?.let { JSONObject(it) }
-            val cmd=custom?.optLong("command",6) ?: 6L
-            val body=custom?.optJSONObject("body")?.toString().orEmpty()
+            val body=when(cmd) {
+                1 -> {
+                    val data=JSONObject(j.snapshot()["T16.$n.rdt"]?.payload ?: "{}")
+                    check(data.optInt("status",-1)==0 && data.optLong("first_start_le")>0) { "Run T16 command 6 first to obtain a recording start" }
+                    data.getLong("first_start_le").toString()
+                }
+                11 -> if(custom?.optInt("command")==11) custom.optJSONObject("body")?.toString() ?: "{}" else "{}"
+                else -> ""
+            }
             withStream(n) { s ->
-                val r=JSONObject(s.probeRDT(cmd,body))
-                if (r.getInt("status")!=0) r.flag(FW,"Read query rejected","Confirm this model's RDT schema before implementing SD playback.")
+                val r=JSONObject(s.probeRDT(cmd.toLong(),body))
+                trace(r)
+                if (r.getInt("status")!=0 || (cmd==1 && !r.optBoolean("mp4")))
+                    r.flag(FW,"Read rejected or ftyp header absent","Confirm model-specific RDT framing in plugin evidence.")
                 r
             }
         }

@@ -28,6 +28,9 @@ data class SettingsData(val cool: Int = 65, val dual: Int = 300, val warm: Int =
 
 data class Question(val text: String, val answers: List<String>, val id: Long = System.nanoTime())
 object Live {
+    @Volatile var stepId=""
+    @Volatile var meters=""
+    @Volatile var voice: Voice?=null
     val running = AtomicBoolean(false)
     @Volatile var stop = false
     @Volatile var endWait = false
@@ -127,7 +130,18 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
     var readyAfter = v.get("cooldown")?.optLong("until") ?: 0L
     val route = mutableMapOf<String,Pair<String,String>>()
     fun camera(n: Int) = cameras.getOrNull(n-1) ?: error("Camera $n has not been selected")
-    fun needed(id: String) = if (only.isNotEmpty()) id.startsWith("$only.") else j.snapshot()[id]?.state!="PASS"
+    var manualOffline=false
+    var disputed=false
+    private val initial=j.snapshot()
+    fun needed(id: String):Boolean {
+        val row=initial[id]
+        return when(only) {
+            "failed" -> row?.state in setOf("FAILED","PARTIAL","SKIP")
+            "" -> row?.state!="PASS" || (id.endsWith(".rdt") && !row.payload.contains("preview_hex")) ||
+                (id.endsWith(".talk") && !row.payload.contains("voice_verified"))
+            else -> id.startsWith("$only.")
+        }
+    }
     fun ensure() { if (Live.stop) throw Paused() }
     fun trace(data: JSONObject) {
         j.record(key,"TRACE",data)
@@ -164,13 +178,9 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
                     val a=Live.answers.poll(400,TimeUnit.MILLISECONDS)
                     if (a?.first==q.id) reply=a.second
                     if (detect!=null && reply.isEmpty() && detect()) reply="Detected"
-                    if (reply=="Done" && detect!=null && !detect()) {
-                        Live.message="Network condition not met yet"
-                        reply=""
-                    }
                 }
             } finally { Live.question=null }
-            j.record(key,"RUNNING",obj("answer" to reply))
+            j.record(key,"RUNNING",obj("answer" to reply,"network" to hot.snapshot()))
             if (reply=="Skip") throw Skipped()
             if (reply!="Retry") progress("$key · Measuring")
             if (reply!="Retry") return reply
@@ -180,6 +190,9 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
         if (!needed(id)) return
         ensure()
         key=id
+        Live.stepId=id
+        Live.meters=""
+        if (!id.startsWith("T14.") && !id.startsWith("T15.")) { disputed=false; manualOffline=false }
         val label=Live.needs.find { it.id==id }?.label ?: id
         Live.message="$id · $label"
         progress(Live.message)
@@ -187,6 +200,7 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
         try {
             val result=block()
             ensure()
+            if (disputed && !result.has("cause")) result.flag(SKIP,"Offline state was manually overridden with conflicting network evidence","Repeat with only the hotspot active.")
             val state=if(result.has("cause")) "PARTIAL" else "PASS"
             j.record(key,state,result)
             Live.line("$key  $state  ${Redact.clean(result)}")

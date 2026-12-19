@@ -100,8 +100,17 @@ fun specification(d: JSONObject): JSONObject {
         val spec=JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
         require(spec.getString("type")==urn)
         val props=JSONArray()
+        val actions=JSONArray()
         for (service in spec.getJSONArray("services").objects()) {
             val s=service.getString("type").split(':')[3]
+            for (action in service.optJSONArray("actions")?.objects().orEmpty()) {
+                val type=action.optString("type").split(':').getOrNull(3).orEmpty()
+                if (!Regex("motor|pan-tilt|ptz|move-(left|right|up|down)").containsMatchIn("$s.$type")) continue
+                val params=action.optJSONArray("in") ?: JSONArray()
+                val input=service.optJSONArray("properties")?.objects()?.find { it.optInt("iid")==params.optInt(0,-1) }
+                actions.put(obj("service" to s,"action" to type,"siid" to service.getInt("iid"),
+                    "aiid" to action.getInt("iid"),"in" to params,"values" to input?.optJSONArray("value-list")))
+            }
             for (property in service.optJSONArray("properties")?.objects().orEmpty()) {
                 val p=property.getString("type").split(':')[3]
                 val access=property.optJSONArray("access")?.toString().orEmpty()
@@ -109,6 +118,6 @@ fun specification(d: JSONObject): JSONObject {
                     "read" to access.contains("read"),"write" to access.contains("write"),"format" to property.optString("format")))
             }
         }
-        return obj("urn" to urn, "properties" to props)
+        return obj("urn" to urn, "actions" to actions,"properties" to props)
     } finally { conn.disconnect() }
 }

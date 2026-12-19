@@ -68,7 +68,7 @@ func get(req *http.Request) ([]byte, *http.Response, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return nil, nil, fmt.Errorf("Xiaomi HTTP %d (401/421 require sign-in)", resp.StatusCode)
+		return nil, nil, fmt.Errorf("Xiaomi HTTP %d", resp.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	return b, resp, err
@@ -154,7 +154,7 @@ func cloud(auth, host, path string, body object) (object, error) {
 		return nil, fmt.Errorf("unreadable i2 response for %s", path)
 	}
 	if str(res, "code") != "0" {
-		return nil, fmt.Errorf("i2 %s code %s: reauthenticate on 401/421", path, str(res, "code"))
+		return nil, fmt.Errorf("i2 %s code %s", path, str(res, "code"))
 	}
 	v, ok := res["result"].(object)
 	if !ok {

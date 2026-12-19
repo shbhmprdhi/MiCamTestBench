@@ -29,6 +29,7 @@ val impacts = listOf("Decoder, audio and interface selection", "Session handoff 
 data class Need(val id: String, val label: String, val path: String = "Repeat this measurement on both paired units. Inspect the last event for the step before choosing a production default.")
 fun requirements(checks: List<Int>) = buildList {
     fun need(id: String, label: String) { add(Need(id, label)) }
+    need("T16.plugin","Official 029b06 plugin command evidence")
     need("T01.env","SoftAP route, HEVC decoders, low latency, AEC and NS")
     need("T02.clear","Xiaomi Home stopped and recycle wait acknowledged")
     for (n in 1..2) {
@@ -46,8 +47,12 @@ fun requirements(checks: List<Int>) = buildList {
         cam(7,"2k","Verified 2304 × 1296 subtype")
         cam(8,"format","Advertised audio compared with measured frame rate, size and codec")
         cam(9,"talk","Full duplex, speaker quality, fallback sweep and audio after stop")
-        for (p in listOf("miss","miio")) cam(10,p,"$p paired axis motion, coordinates, ACK, start/stop and asymmetry")
+        cam(10,"idle","miIO motor object, array and available MIoT actions with CS2 closed")
+        cam(10,"miio","miIO motor object, array and available MIoT actions while streaming")
+        for (p in listOf("miss")) cam(10,p,"$p paired axis motion, coordinates, ACK, start/stop and asymmetry")
         cam(16,"device","Full 0x110 device response")
+        cam(16,"read1","RDT 1 recording header only")
+        cam(16,"read11","RDT 11 event query status and length")
         cam(16,"rdt","Encrypted RDT channel readiness and response framing")
     }
     need("T11.dual","Simultaneous 2K hardware decoding, queue, stalls, CPU, RAM and thermal changes")
@@ -98,6 +103,7 @@ class Ledger(val needs: List<Need>, val rows: Map<String,Event>) {
         gap("EXT_SD","T15",EXT,"Diagnosis log, kernel/board, MP4 vs 128 MiB BIN layout, clip codec and bitrate",
             "The camera owns the microSD filesystem.","Storage parser and recording budget",
             "Power down, mount the card read-only via PC or OTG, inspect /log/diagnosis.txt and /MIJIA_RECORD_VIDEO/YYYYMMDDHH/ and analyse a clip.")
+        gap("RDT_IDS","T16",APP,"RDT 2–5, 7–10 and additional model-specific operations","No verified read-only schema for these command numbers.","Safe SD access","Inspect plugin call sites before enabling further requests.")
         gap("EXT_RDT","T16",APP,"Exact 029b06 calendar, thumbnail, seek and 1x/4x/16x JSON keys",
             "A channel response cannot establish the model-specific schema.","SD playback protocol",
             "Validate the matching MIoT plugin command definitions against your camera and a known recording.")
@@ -157,6 +163,10 @@ fun writeArchive(out: File, ledger: Ledger, run: String, env: JSONObject, log: F
         fun entry(name: String, s: String) {
             zip.putNextEntry(ZipEntry(name)); zip.write(s.toByteArray()); zip.closeEntry()
         }
+        val plugin=ledger.rows["T16.plugin"]?.let { JSONObject(it.payload) }
+        entry("rdt_plugin_findings.txt",plugin?.optJSONArray("snippets")?.let { lines ->
+            (0 until lines.length()).joinToString("\n\n") { lines.getString(it) }
+        } ?: plugin?.toString(2) ?: "T16.plugin pending")
         entry("summary.json",ledger.summary().put("run_id",run).toString(2))
         entry("GAPS_AND_LIMITATIONS.md",ledger.markdown())
         entry("device_env.json",env.put("version",BuildConfig.VERSION_NAME).put("commit_sha",BuildConfig.COMMIT_SHA).toString(2))

@@ -28,15 +28,11 @@ class Hotspot(context: Context, private val changed: () -> Unit = {}) : Closeabl
     @Volatile var points = scan()
         private set
     @Volatile private var state = ""
-    fun online(): Boolean = cm.getNetworkCapabilities(cm.activeNetwork)
-        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-
-    fun offline(): Boolean = cm.allNetworks.none { net ->
-        val cap = cm.getNetworkCapabilities(net)
-        cap != null && (cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
-            (cap.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
-                cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)))
-    } && points.isNotEmpty()
+    fun upstream() = upstream(cm)
+    fun online() = upstream().isNotEmpty()
+    fun offline() = !online() && points.isNotEmpty()
+    fun snapshot() = org.json.JSONObject().put("access_points",org.json.JSONArray(scan().map { "${it.name} ${it.cidr}" }))
+        .put("validated",org.json.JSONArray(upstream()))
 
     init {
         cm.registerDefaultNetworkCallback(observer)
@@ -60,6 +56,21 @@ class Hotspot(context: Context, private val changed: () -> Unit = {}) : Closeabl
     }
 
     companion object {
+        @Suppress("DEPRECATION")
+        fun upstream(cm: ConnectivityManager): List<String> {
+            val aps=scan().map { it.name }
+            return cm.allNetworks.mapNotNull { net ->
+                val cap=cm.getNetworkCapabilities(net) ?: return@mapNotNull null
+                if (!cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                    !cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@mapNotNull null
+                val iface=cm.getLinkProperties(net)?.interfaceName
+                when {
+                    cap.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobile data"
+                    cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && iface !in aps -> "Wi-Fi"
+                    else -> null
+                }
+            }.distinct()
+        }
         fun scan(): List<AccessPoint> = runCatching {
             NetworkInterface.getNetworkInterfaces().toList().filter {
                 it.isUp && !it.isLoopback && it.name.matches(Regex("(?:ap|softap|swlan|wlan|wifi|bridge|br_ap)\\d+"))

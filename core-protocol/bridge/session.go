@@ -43,6 +43,7 @@ type Session struct {
 	want             uint32
 	drained, skipped int
 	video            chan []byte
+	audioQ           chan []byte
 	failure          string
 	latency          int64
 }
@@ -172,6 +173,12 @@ func (s *Session) receive() {
 			s.media.videoCodec = codec
 		} else {
 			s.media.audio(p, codec, now)
+			if s.audioQ != nil {
+				select {
+				case s.audioQ <- append(le.AppendUint32(nil, uint32(codec)), p...):
+				default:
+				}
+			}
 		}
 		s.mu.Unlock()
 	}
@@ -201,6 +208,10 @@ func (s *Session) Command(op int, body string, expected int) (string, error) {
 		select {
 		case r := <-wait:
 			out["response_opcode"] = r.id
+			if op == 0x10B {
+				out["format_hex"] = hex.EncodeToString(r.b)
+				out["printable"] = printable(r.b)
+			}
 			raw := bytes.TrimRight(r.b, "\x00")
 			if json.Valid(raw) {
 				out["reply"] = json.RawMessage(raw)
@@ -235,6 +246,34 @@ func (s *Session) Video() []byte {
 	select {
 	case b := <-ch:
 		return b
+	case <-time.After(120 * time.Millisecond):
+		return nil
+	}
+}
+func printable(b []byte) string {
+	p := bytes.Clone(b)
+	for i, c := range p {
+		if c < 32 || c > 126 {
+			p[i] = '.'
+		}
+	}
+	return string(p)
+}
+func (s *Session) Listen(enabled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.audioQ = nil
+	if enabled {
+		s.audioQ = make(chan []byte, 10)
+	}
+}
+func (s *Session) AudioPacket() []byte {
+	s.mu.Lock()
+	q := s.audioQ
+	s.mu.Unlock()
+	select {
+	case p := <-q:
+		return p
 	case <-time.After(120 * time.Millisecond):
 		return nil
 	}
@@ -285,7 +324,13 @@ func (s *Session) SendAudio(codec int, data []byte) error {
 func (s *Session) ProbeRDT(command int, body string) (string, error) {
 	s.rdt.Lock()
 	defer s.rdt.Unlock()
-	if (command != 6 && command != 11) || len(body)+8 > 1024 || body != "" && !json.Valid([]byte(body)) {
+	if command == 1 {
+		var stamp uint32
+		if json.Unmarshal([]byte(body), &stamp) != nil || stamp == 0 {
+			return "", fmt.Errorf("record start required")
+		}
+		body = string(le.AppendUint32(nil, stamp))
+	} else if (command != 6 && command != 11) || len(body)+8 > 1024 || body != "" && !json.Valid([]byte(body)) {
 		return "", fmt.Errorf("RDT requires read query 6/11 and <=1016 bytes of JSON")
 	}
 	p := le.AppendUint32(nil, uint32(command))
@@ -312,10 +357,26 @@ func (s *Session) ProbeRDT(command int, body string) (string, error) {
 			return "", fmt.Errorf("unmatched RDT command")
 		}
 		size := int(le.Uint32(result[4:]))
+		if command == 1 {
+			if len(result) < 20 && size > 0 {
+				continue
+			}
+			return encode(object{"command": 1, "status": le.Uint32(result[8:]), "bytes": size, "sampled": len(result) - 12, "mp4": bytes.Contains(result[12:], []byte("ftyp")), "partial_read": true}), nil
+		}
 		if size > 4<<20 || len(result) > size+12 {
 			return "", fmt.Errorf("inconsistent RDT size")
 		}
 		if len(result) == size+12 {
+			if command == 6 {
+				data := result[12:]
+				sample := data[:min(512, len(data))]
+				out := object{"command": 6, "bytes": size, "chunks": count, "status": le.Uint32(result[8:]), "header_hex": hex.EncodeToString(result[:12]), "preview_hex": hex.EncodeToString(sample), "preview_ascii": printable(sample)}
+				if size >= 8 && size%8 == 0 {
+					out["candidate_records"] = size / 8
+					out["first_start_le"] = le.Uint32(data)
+				}
+				return encode(out), nil
+			}
 			return encode(object{"command": command, "bytes": size, "chunks": count, "status": le.Uint32(result[8:]), "json": json.Valid(result[12:])}), nil
 		}
 	}

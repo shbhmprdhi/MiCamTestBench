@@ -200,6 +200,8 @@ func (m *media) snapshot(now time.Time) object {
 			} else if rate >= 13600 && rate <= 18400 {
 				v["audio"] = "PCMA16"
 			}
+		} else if m.codec == 1032 && m.opusMS == 40 {
+			v["audio"] = "opus_40ms"
 		} else if m.codec == 1032 && m.opusMS == 20 {
 			v["audio"] = "Opus20"
 		}

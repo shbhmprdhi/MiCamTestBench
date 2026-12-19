@@ -6,10 +6,20 @@ Personal Android test bench for two stock Xiaomi MJSXJ18CM cameras paired to Xia
 
 A green build verifies software, packaging and signing. Only an on-device report can establish which firmware, transport, 2K subtype, speaker codec or offline behavior these particular cameras support.
 
+## Upgrade from v0.1.0
+
+Install v0.1.1 over the original APK without uninstalling or clearing storage. The application ID, signing certificate, database schema, encryption alias and saved run identifiers stay unchanged. Use **Resume remaining & failed tests** on the home screen to include new measurements as well as incomplete ones. The narrower results filter repeats only recorded failures, partial results and skips. Select a single test from the gear sheet. Review the original ZIP separately for evidence from before the update.
+
+The top badges show the hotspot address and validated cellular or Wi-Fi upstream independently. Offline steps advance automatically when the hotspot remains available without validated upstream. A manual override always records the observed networks and advances. Conflicting evidence keeps the result partial. No external connectivity probe runs during offline timings.
+
+Use headphones for T09. Listen first, then select **Record & send voice** to request microphone access and send up to five seconds directly to the paired camera. Stop both paths explicitly or leave the activity. There is no audio file in the report. The microphone test uses the PCMA8 speaker path that produced a clean tone in the first run. Incoming Opus packet duration is independent of the talkback encoding.
+
+[Engineering observations and open questions](docs/FIELD_NOTES.md)
+
 ## Run on the phone
 
 1. Install the APK from Releases. Compare its SHA-256 with the entry in `SHA256SUMS.txt`. Leave both cameras powered, paired and connected to the phone hotspot. Start with mobile internet available.
-2. Grant notifications and Nearby devices in **Prepare the phone**. Check the system battery exemption and any PixelOS background restriction. The foreground service starts from the visible activity and runs as `connectedDevice` with a progress notification and partial wake lock. It never needs root, phone camera access or microphone access.
+2. Grant notifications and Nearby devices in **Prepare the phone**. Check the system battery exemption and any PixelOS background restriction. The foreground service starts from the visible activity and runs as `connectedDevice` with a progress notification and partial wake lock. Only the optional T09 voice check requests microphone access.
 3. Choose **Sign in with Xiaomi**. Enter the account credentials and complete verification on Xiaomi's page. The app exchanges the resulting cookies for a session. If the page or challenge cannot complete in WebView, use **Paste or import JSON**. Choose the two matching cameras. Identifiers appear with the last digits visible.
 4. Keep the lenses unobstructed. T05 briefly changes the indicator light, T09 plays a low-amplitude 1 kHz tone from the camera, and T10 and T15 move the motors. Paired nudges may not return to the original angle. Use **Timing and RDT options** before starting a new session. The options are frozen for that run.
 5. Tap **Start Tests & Benchmarks**. Follow the prompts to force-stop Xiaomi Home, assess speaker quality, change mobile data and power-cycle camera 1. Keep the hotspot on. T14 needs internet again for a fresh ticket after T13. Restore internet for T16. The app can detect phone network changes, but it cannot switch mobile data or force-stop Xiaomi Home.
@@ -57,7 +67,7 @@ A user ID plus pass token can obtain service credentials. A user ID plus service
 
 The motion estimator uses grayscale samples at 24-pixel spacing on confirmed 2K frames. Moving subjects, low contrast, missing decoder output or a large shift can invalidate it. Decode latency measures queue-to-output on the phone. Sequence gaps and reorder counters are application observations. The phone cannot independently measure camera-side radio loss, cloud reachability or watchdog causes.
 
-The experimental RDT query defaults to command 6 with no body. An optional input such as `{"command":11,"body":{}}` can test a read filter. Requests are limited to 1024 plaintext bytes including framing. Each encrypted response chunk is decoded independently, with a 2048-byte plaintext limit. Only response metadata is retained. This uses a [published C100 framing hypothesis](https://lazyharu.com/en/xiaomi-c100-protocol/) that requires validation on 029b06. Exact calendar, thumbnail, seek and playback schemas remain flagged.
+T16 tries command 6 for a recording list, command 1 for a bounded header sample using a candidate start timestamp, and command 11 for event metadata. An optional input such as `{"command":11,"body":{}}` can test a read filter. Requests are limited to 1024 plaintext bytes including framing. Each encrypted response chunk is decoded independently, with a 2048-byte plaintext limit. Command 6 retains a 512-byte preview, which can contain recording times. Other reads retain metadata only. This uses a [published C100 framing hypothesis](https://lazyharu.com/en/xiaomi-c100-protocol/) that requires validation on 029b06. Exact calendar, thumbnail, seek and playback schemas remain flagged.
 
 ## Data handling and reports
 
@@ -65,12 +75,13 @@ Session data, device tokens, private ticket material and pending LED restoration
 
 Room stores redacted checkpoint rows. The app syncs the matching JSONL record to disk after each event. On reopening it removes an incomplete final line and replays missing committed rows. A failed probe cannot turn a missing measurement into a pass. The log stores packet metadata, limited headers and structured replies. It does not save video frames, microphone recordings or SD recording bodies.
 
-`MiCamTestBench_Report_YYYYMMDD_HHMMSS.zip` contains exactly four entries.
+`MiCamTestBench_Report_YYYYMMDD_HHMMSS.zip` contains five entries.
 
 | File | Contents |
 | --- | --- |
 | `summary.json` | Evidence keyed by test and camera, status per requirement, `unresolved_gaps_and_limitations` and `main_project_readiness` |
 | `GAPS_AND_LIMITATIONS.md` | The same unresolved and partially resolved requirements grouped by cause, with evidence, design impact and follow-up |
+| `rdt_plugin_findings.txt` | Redacted, bounded text matches or the plugin diagnostic status. The archive is never executed. |
 | `events.jsonl` | Timestamped event sequence, waits, transitions, replies, errors and stack information |
 | `device_env.json` | Device and build identity, interface addresses, codec capabilities and app revision |
 
@@ -114,10 +125,10 @@ After a successful main build, publish the next unused semantic version from the
 ```bash
 git switch main
 git pull --ff-only
-git tag v0.1.1
-git push origin v0.1.1
+git tag v0.1.2
+git push origin v0.1.2
 ```
 
-Version tags must match `vMAJOR.MINOR.PATCH`. The initial `Release v0.1.0` commit on main bootstraps that single tag in the publishing job. Future tags trigger the same signing and publishing checks. The job publishes `MiCamTestBench-v<version>.apk` and `SHA256SUMS.txt`, downloads both again and compares the published bytes with the signed artifact.
+Version tags must match `vMAJOR.MINOR.PATCH`. The maintenance `Release v0.1.1` commit on main bootstraps that single tag in the publishing job. Future tags trigger the same signing and publishing checks. The job publishes `MiCamTestBench-v<version>.apk` and `SHA256SUMS.txt`, downloads both again and compares the published bytes with the signed artifact.
 
 `GITHUB_RUN_NUMBER` supplies `BuildConfig.VERSION_CODE`. Keep this workflow's run history continuous. A rerun retains the same code. `GITHUB_REPOSITORY` and `GITHUB_SHA` supply the repository and revision at build time. The app queries the public latest release without a PAT, presents the notes and checks the version code, asset size, published digest when present, package name, version and installed signer before opening Android's installer. Allow installs from this app only when prompted during an update.

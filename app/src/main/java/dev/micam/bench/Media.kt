@@ -59,29 +59,66 @@ class Decode(private val session: Session, private val motion: Boolean) : Closea
     private var issued = 0L
     private var first = 0L
     private var moved = 0L
+    private val attempts=java.util.concurrent.CopyOnWriteArrayList<String>()
     private val worker = thread(name = "hevc-drain") {
         try { decode() } catch (e: Exception) { if (active) failure = e.stackTraceToString().take(1800) }
     }
 
     private fun decode() {
-        val info = decoders().filter { it.isHardwareAccelerated &&
-            it.getCapabilitiesForType(HEVC).videoCapabilities?.isSizeSupported(2304,1296) == true }
-            .maxByOrNull { it.getCapabilitiesForType(HEVC).isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency) }
-            ?: error("No 2K hardware HEVC decoder")
-        lowLatency = info.getCapabilitiesForType(HEVC).isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
-        codecName = info.name
-        val format = MediaFormat.createVideoFormat(HEVC,2304,1296).apply {
-            if (lowLatency) setInteger(MediaFormat.KEY_LOW_LATENCY,1)
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,2*1024*1024)
+        val parameters=mutableMapOf<Int,ByteArray>()
+        val deadline=tick()+16000
+        var idr:ByteArray?=null
+        while(active && tick()<deadline && idr==null) {
+            val frame=session.video() ?: continue
+            for ((type,nal) in annex(frame)) {
+                if(type in 32..34) parameters[type]=nal
+                if(type in 19..20 && parameters.size==3) idr=frame
+            }
         }
-        val reader = ImageReader.newInstance(2304,1296,ImageFormat.YUV_420_888,4)
-        val codec = MediaCodec.createByCodecName(info.name)
+        val keyframe=idr ?: error("Missing HEVC VPS/SPS/PPS or IDR after 16 seconds")
+        val csd=parameters.getValue(32)+parameters.getValue(33)+parameters.getValue(34)
+        val candidates=decoders().filter { it.isHardwareAccelerated &&
+            it.getCapabilitiesForType(HEVC).videoCapabilities?.isSizeSupported(2304,1296)==true &&
+            !it.name.endsWith(".secure") }.sortedBy {
+                when(it.name) {
+                    "c2.qti.hevc.decoder.low_latency" -> 0
+                    "c2.qti.hevc.decoder" -> 1
+                    else -> 2
+                }
+            }
+        for (info in candidates) {
+            val low=info.getCapabilitiesForType(HEVC).isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
+            for (fast in listOf(low,false).distinct()) {
+                if(!active) return
+                try { pump(info,fast,csd,keyframe); return }
+                catch(e:Exception) {
+                    attempts.add("${info.name} low=$fast · ${e.javaClass.simpleName} ${e.message}")
+                    if(images>0) throw e
+                }
+            }
+        }
+        error("No working 2K decoder · $attempts")
+    }
+
+    private fun pump(info:MediaCodecInfo,fast:Boolean,csd:ByteArray,keyframe:ByteArray) {
+        lowLatency=fast
+        codecName = info.name
+        val format=MediaFormat.createVideoFormat(HEVC,2304,1296).apply {
+            setByteBuffer("csd-0",java.nio.ByteBuffer.wrap(csd))
+            if(fast) setInteger(MediaFormat.KEY_LOW_LATENCY,1)
+        }
+        val reader=ImageReader.newInstance(2304,1296,ImageFormat.YUV_420_888,4)
+        val codec=try { MediaCodec.createByCodecName(info.name) } catch(e:Exception) {reader.close();throw e}
         try {
             codec.configure(format,reader.surface,null,0)
             codec.start()
+            var firstFrame:ByteArray?=keyframe
+            val deadline=tick()+4500
             val meta = MediaCodec.BufferInfo()
             while (active) {
-                val frame = session.video()
+                if(images==0 && tick()>deadline) error("No decoded image")
+                val frame = firstFrame ?: session.video()
+                firstFrame=null
                 if (frame != null) {
                     val index = codec.dequeueInputBuffer(8000)
                     if (index >= 0) {
@@ -155,13 +192,13 @@ class Decode(private val session: Session, private val motion: Boolean) : Closea
         return obj("start_ms" to first-issued,"stop_ms" to moved-issued,
             "signed_px" to shift*24,"grid_spacing_px" to 24,"method" to "luma SAD, 350 ms settle")
     }
-    fun stats() = obj("hardware_codec" to codecName,"low_latency" to lowLatency,"queued" to queued,
+    fun stats() = obj("attempts" to JSONArray(attempts.toList()),"hardware_codec" to codecName,"low_latency" to lowLatency,"queued" to queued,
         "output" to rendered,"images" to images,"dropped" to dropped,
         "mean_decode_us" to if(rendered>0) totalUs/rendered else null,"error" to failure)
     override fun close() { active=false; worker.join(1500) }
 }
 
-private fun alaw(sample: Int): Byte {
+fun alaw(sample: Int): Byte {
     val sign = if (sample >= 0) 0xD5 else 0x55
     val x = (if (sample < 0) -sample-1 else sample).coerceAtMost(32767)
     val exp = (24-Integer.numberOfLeadingZeros(x)).coerceAtLeast(0)
@@ -204,4 +241,20 @@ fun tone(codec: String): List<ByteArray> {
         check(frames.size==75) { "Insufficient Opus packets" }
         return frames
     } finally { encoder.release() }
+}
+
+fun annex(data:ByteArray):List<Pair<Int,ByteArray>> {
+    val starts=mutableListOf<Int>()
+    var i=0
+    while(i+3<data.size) {
+        if(data[i]==0.toByte() && data[i+1]==0.toByte() && data[i+2]==1.toByte()) {
+            starts+=i+3
+            i+=3
+        } else i++
+    }
+    return starts.mapIndexed { index,start ->
+        var end=starts.getOrNull(index+1)?.minus(3) ?: data.size
+        while(end>start && data[end-1]==0.toByte()) end--
+        ((data[start].toInt() shr 1) and 63) to (byteArrayOf(0,0,0,1)+data.copyOfRange(start,end))
+    }
 }

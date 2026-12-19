@@ -11,7 +11,7 @@ class BenchTest {
     @Test fun emptyRunIsExplicit() {
         val report=Ledger(needs,emptyMap())
         assertEquals(16,report.results.length())
-        assertEquals(needs.size+5,report.gaps.size)
+        assertEquals(needs.size+6,report.gaps.size)
         assertEquals(needs.size,needs.distinctBy { it.id }.size)
         for (gap in report.gaps) {
             for (key in listOf("classification","gap_id","related_test_id","status","missing_information",
@@ -25,12 +25,12 @@ class BenchTest {
 
     @Test fun partialCameraDoesNotResolveWholeTest() {
         val rows = needs.associate { it.id to Event(1,"fixture",1,it.id,"PASS","{}") }.toMutableMap()
-        assertEquals(7,Ledger(needs,rows).gaps.size)
+        assertEquals(8,Ledger(needs,rows).gaps.size)
         val k="T07.2.q4"
         rows[k]=Event(2,"fixture",1,k,"PARTIAL",obj("cause" to FW,"reason" to "No IDR").toString())
         rows.remove("T15.info")
         val report=Ledger(needs,rows)
-        assertEquals(9,report.gaps.size)
+        assertEquals(10,report.gaps.size)
         assertEquals("PARTIALLY_RESOLVED",report.results.getJSONObject("T07").getString("status"))
         assertTrue(report.markdown().contains("No IDR"))
     }
@@ -67,7 +67,7 @@ class BenchTest {
             val archive=java.io.File(dir,"sample.zip")
             writeArchive(archive,Ledger(needs,mapOf(row.key to row)),row.run,obj(),events)
             java.util.zip.ZipFile(archive).use { z ->
-                val names=setOf("summary.json","GAPS_AND_LIMITATIONS.md","events.jsonl","device_env.json")
+                val names=setOf("rdt_plugin_findings.txt","summary.json","GAPS_AND_LIMITATIONS.md","events.jsonl","device_env.json")
                 assertEquals(names,z.entries().asSequence().map { it.name }.toSet())
                 val contents=names.associateWith { z.getInputStream(z.getEntry(it)).bufferedReader().use { r -> r.readText() } }
                 assertFalse(contents.values.any { it.contains("hidden-fixture-value") })
@@ -76,5 +76,12 @@ class BenchTest {
                 assertEquals(row.key,JSONObject(contents.getValue("events.jsonl")).getString("step"))
             }
         } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun mixedAnnexBStartCodes() {
+        val data=byteArrayOf(0,0,0,1,64,1,0,0,1,66,1,0,0,1,68,1,0,0,0,1,38,1)
+        val units=annex(data)
+        assertEquals(listOf(32,33,34,19),units.map { it.first })
+        assertTrue(units.all { it.second.size==6 })
     }
 }

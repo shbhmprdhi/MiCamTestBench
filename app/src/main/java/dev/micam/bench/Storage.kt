@@ -91,7 +91,7 @@ object Redact {
         return when (v) {
             is JSONArray -> JSONArray().apply { for (i in 0 until v.length()) put(clean(v.get(i))) }
             is JSONObject -> JSONObject().apply { v.keys().forEach { put(text(it), clean(v.get(it), it)) } }
-            is String -> if (v !in known && key in setOf("did","header","rx","tx","p2p_id","commit_sha","rx_header","tx_header")
+            is String -> if (key in setOf("preview_hex","format_hex","header_hex") && v.matches(Regex("[0-9a-f]{1,1024}"))) v else if (v !in known && key in setOf("did","header","rx","tx","p2p_id","commit_sha","rx_header","tx_header")
                 && v.matches(Regex("[A-Za-z0-9-]+"))) v else text(v)
             else -> v
         }

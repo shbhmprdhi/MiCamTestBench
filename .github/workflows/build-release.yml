@@ -41,14 +41,14 @@ jobs:
       - name: Set build identity
         id: identity
         run: |
-          version="0.1.0-dev.$GITHUB_RUN_NUMBER"
+          version="0.1.1-dev.$GITHUB_RUN_NUMBER"
           tag=""
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             tag="$GITHUB_REF_NAME"
           elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main &&
-                  "$(git log -1 --format=%s)" == "Release v0.1.0" ]]; then
-            # Bootstrap the first release on this exact revision after signing succeeds.
-            tag=v0.1.0
+                  "$(git log -1 --format=%s)" == "Release v0.1.1" ]]; then
+            # Create the requested maintenance tag on this exact revision after signing succeeds.
+            tag=v0.1.1
           fi
           if [[ -n "$tag" ]]; then
             [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -89,7 +89,8 @@ jobs:
         run: |
           set -euo pipefail
           tools="$ANDROID_HOME/build-tools/35.0.0"
-          "$tools/apksigner" verify --verbose --print-certs "$APK"
+          "$tools/apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/signature.txt"
+          grep -F 'Signer #1 certificate SHA-256 digest: 7b5db3238011abb2500ac0e1bf7c7147dd2810e7ac0ffa6aad6bd7d3695265ac' "$RUNNER_TEMP/signature.txt"
           "$tools/zipalign" -c -P 16 4 "$APK"
           [[ "$(unzip -Z1 "$APK" | awk -F/ '/^lib\/.*\.so$/ {print $2}' | sort -u)" == arm64-v8a ]]
           unzip -Z1 "$APK" | grep -Fx 'lib/arm64-v8a/libgojni.so'
@@ -123,7 +124,7 @@ jobs:
           set -euo pipefail
           sha256sum -c SHA256SUMS.txt
           if [[ "$GITHUB_REF_TYPE" == branch ]]; then
-            test "$TAG" = v0.1.0
+            test "$TAG" = v0.1.1
             gh api "repos/$GITHUB_REPOSITORY/git/refs" --method POST \
               -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
           fi

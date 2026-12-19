@@ -52,7 +52,60 @@ class MainActivity : Activity() {
     private var pendingZip: File?=null
     private var pendingApk: File?=null
     private var questionId=-1L
-    private var lastRun=false
+    private lateinit var live:LinearLayout
+    private lateinit var auth:LinearLayout
+    private lateinit var review:LinearLayout
+    private lateinit var tools:LinearLayout
+    private lateinit var telemetry:LinearLayout
+    private lateinit var upstream:TextView
+    private lateinit var gear:Button
+    private lateinit var chip:Button
+    private lateinit var hero:Button
+    private lateinit var fresh:Button
+    private lateinit var last:Button
+    private lateinit var note:TextView
+    private lateinit var meters:TextView
+    private lateinit var stats:LinearLayout
+    private var voiceLabel:TextView?=null
+    private var sheet:Dialog?=null
+    private var connected=false
+    private var hasRun=false
+    private var resume=false
+    private var results=false
+    private var wasRunning=false
+    private var available=false
+    private var checked=false
+    private fun View.show(value:Boolean) { visibility=if(value) View.VISIBLE else View.GONE }
+    private fun row()=column().apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
+    private fun LinearLayout.cell(v:View) {
+        addView(v,LinearLayout.LayoutParams(0,-2,1f).apply { marginEnd=4.px();marginStart=4.px() })
+    }
+    private fun pill(title:String,tint:Int,bg:Int)=TextView(this).apply {
+        text=title; textSize=13f; setTextColor(tint); gravity=Gravity.CENTER
+        setTypeface(Typeface.DEFAULT,Typeface.BOLD)
+        setPadding(6.px(),12.px(),6.px(),12.px());background=shape(bg,14)
+    }
+    private fun settings() {
+        if(sheet!=null) return
+        val dialog=Dialog(this)
+        sheet=dialog
+        val body=column().apply { setPadding(14.px(),14.px(),14.px(),36.px());background=shape(Color.rgb(241,245,250),24) }
+        val head=row()
+        head.cell(pill("Setup & updates",ink,Color.TRANSPARENT))
+        head.action("Close") { dialog.dismiss() }.layoutParams=LinearLayout.LayoutParams(95.px(),-2)
+        body.add(head)
+        val cards=listOf(setup,auth,tools)
+        cards.forEach { page.removeView(it); body.add(it,margin=12);it.show(true) }
+        dialog.setContentView(ScrollView(this).apply { addView(body) })
+        dialog.window?.apply { setGravity(Gravity.BOTTOM);addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            setBackgroundDrawableResource(android.R.color.transparent) }
+        dialog.setOnDismissListener {
+            cards.forEach { body.removeView(it);page.add(it,margin=12);it.show(false) }
+            sheet=null
+        }
+        dialog.show()
+        dialog.window?.setLayout(-1,(resources.displayMetrics.heightPixels*0.87).toInt())
+    }
     private var refreshing=false
     private var lastNetwork=0L
     private var reviewed: Map<String,Event>?=null
@@ -131,11 +184,28 @@ class MainActivity : Activity() {
             }
         }
         setContentView(scroll)
-        page.label("CAMERA LAB    /    INDIA   i2",12,teal,true)
-        page.label("MiCamTestBench",27,ink,true)
-        page.label("Android ${Build.VERSION.RELEASE}   ·   ${BuildConfig.VERSION_NAME}  #${BuildConfig.VERSION_CODE}   ·   arm64",13,muted)
-        net=page.label("Finding hotspot…",14,teal,true)
-        val live=card("Test session")
+        window.insetsController?.setSystemBarsAppearance(
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
+        val top=row()
+        val title=column()
+        title.label("CAMERA LAB   /   INDIA i2     v${BuildConfig.VERSION_NAME}  #${BuildConfig.VERSION_CODE}",11,teal,true)
+        title.label("MiCamTestBench",23,ink,true)
+        top.cell(title)
+        gear=top.action("⚙") { settings() }.apply {
+            contentDescription="Setup and updates";textSize=24f
+            layoutParams=LinearLayout.LayoutParams(64.px(),54.px())
+        }
+        page.add(top)
+        val network=row()
+        net=pill("Hotspot",teal,pale)
+        upstream=pill("Mobile data",blue,pale)
+        network.cell(net);network.cell(upstream)
+        page.add(network,margin=16)
+        chip=page.action("Checking cameras") { settings() }
+        chip.background=shape(Color.WHITE,28)
+        note=page.label("",14,muted).apply { gravity=Gravity.CENTER }
+        live=card("Test progress")
         status=live.label("",16,blue,true)
         progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { max=16 }
         live.add(progress,12.px(),12)
@@ -144,26 +214,39 @@ class MainActivity : Activity() {
         live.add(manual)
         skipWait=live.action("End wait") { Live.endWait=true }
         stop=live.action("Pause after current operation") { Live.stop=true; Live.message="Pausing safely…" }
-        controls=column()
-        live.add(controls)
-        controls.action("Start Tests & Benchmarks",true) { begin("fresh") }
-        controls.action("Resume failed or remaining tests") { begin("resume") }
-        controls.action("Re-run one test") {
+        meters=live.label("",14,teal,true)
+        controls=column().apply { gravity=Gravity.CENTER_HORIZONTAL }
+        page.add(controls,margin=15)
+        hero=controls.action("Start Tests & Benchmarks",true) { if(resume) begin("resume") else begin("fresh") }
+        hero.apply {
+            val size=minOf(226.px(),resources.displayMetrics.widthPixels-64.px())
+            layoutParams=LinearLayout.LayoutParams(size,size).apply { topMargin=48.px();bottomMargin=44.px() }
+            textSize=18f;setPadding(20.px(),8.px(),20.px(),8.px())
+            background=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(Color.rgb(35,91,198),blue)).apply { shape=GradientDrawable.OVAL }
+            elevation=8.px().toFloat()
+        }
+        fresh=controls.action("Start Fresh") { begin("fresh") }
+        last=controls.action("Export Last Report") { export(false) }
+        controls.action("Review last run") { results=true }
+        val single=controls.action("Re-run one test") {
             AlertDialog.Builder(this).setTitle("Select the test to repeat").setItems(tests.mapIndexed { i,s ->
                 "${tid(i+1)}  $s"
             }.toTypedArray()) { _,i -> begin("resume",tid(i+1)) }.show()
         }
+        controls.removeView(single)
         setup=card("01   /   Prepare the phone")
         access=setup.label("",14,muted)
         setup.label("Notifications show progress. Nearby devices permits local probes on restricted Android 16 builds. The service holds a partial wake lock during testing.",14)
         setup.action("Grant notifications and nearby access") {
-            requestPermissions(perms.filter { checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED }.toTypedArray(),10)
+            val needed=perms.filter { checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED }
+            if(needed.isNotEmpty()) requestPermissions(needed.toTypedArray(),10)
+            else startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:$packageName")))
         }
         setup.action("Battery and background access") {
             val exempt=getSystemService(PowerManager::class.java)!!.isIgnoringBatteryOptimizations(packageName)
             startActivity(Intent(if (exempt) Settings.ACTION_APPLICATION_DETAILS_SETTINGS else Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,Uri.parse("package:$packageName")))
         }
-        val auth=card("02   /   Connect cameras")
+        auth=card("02   /   Connect cameras")
         auth.label("Enable the 2.4 GHz hotspot and mobile data. Keep both cameras paired. Select up to two cameras below.",14,muted)
         devices=column()
         auth.add(devices)
@@ -171,7 +254,9 @@ class MainActivity : Activity() {
         auth.action("Refresh i2 cameras") { idle(); work { cameras.refresh(); showCameras() } }
         auth.action("Paste or import JSON") { idle(); importDialog() }
         auth.action("Timing and RDT options") { idle(); options() }
-        val review=card("03   /   Evidence")
+        review=card("Benchmark results")
+        stats=row()
+        review.add(stats,margin=12)
         summary=review.label("",15,teal,true)
         review.action("Review gaps and limitations") {
             val j=Live.journal ?: return@action
@@ -182,11 +267,17 @@ class MainActivity : Activity() {
         }
         review.action("Export results as ZIP",true) { export(false) }
         review.action("Share report") { export(true) }
-        review.action("Show or hide live telemetry") {
+        review.action("Re-run Failed / Skipped Only") { begin("resume","failed") }
+        review.action("Resume remaining & failed") { begin("resume") }
+        review.action("Back to home") { results=false }
+        telemetry=column()
+        page.add(telemetry)
+        telemetry.action("Live telemetry     ▾") {
             console.visibility=if (console.visibility==View.VISIBLE) View.GONE else View.VISIBLE
         }
-        console=review.label("",12,muted).apply { typeface=Typeface.MONOSPACE; visibility=View.GONE; setTextIsSelectable(true) }
-        val tools=card("Release channel")
+        console=telemetry.label("",12,muted).apply { typeface=Typeface.MONOSPACE; visibility=View.GONE; setTextIsSelectable(true) }
+        tools=card("Release channel")
+        tools.add(single)
         tools.label(BuildConfig.GITHUB_REPOSITORY,14,muted)
         update=tools.action("Check for updates") { idle(); checkUpdate() }
         downloadBar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { visibility=View.GONE }
@@ -210,6 +301,7 @@ class MainActivity : Activity() {
             return
         }
         fun launch() {
+            sheet?.dismiss()
             scroll.smoothScrollTo(0,0)
             startForegroundService(Intent(this,BenchService::class.java).setAction(action).putExtra("only",only))
         }
@@ -220,7 +312,13 @@ class MainActivity : Activity() {
     }
     private fun showCameras() {
         val list=cameras.all()
+        val active=vault.get("auth")!=null || list.any { it.optString("token").isNotBlank() }
+        val saved=vault.get("run_config")!=null
         runOnUiThread {
+            hasRun=saved
+            val selected=list.filter { it.optBoolean("selected") }
+            connected=active && selected.isNotEmpty()
+            chip.text="✓  ${selected.size}× ${selected.map { it.optString("model","camera") }.distinct().joinToString()} ready"
             devices.removeAllViews()
             if (list.isEmpty()) devices.label("No cameras selected",14,muted)
             for (d in list) devices.add(CheckBox(this).apply {
@@ -229,7 +327,7 @@ class MainActivity : Activity() {
                 setOnClickListener {
                     if (Live.running.get() || (isChecked && list.count { it.optBoolean("selected") }>=2)) {
                         isChecked=!isChecked
-                    } else { d.put("selected",isChecked); cameras.select(list) }
+                    } else { d.put("selected",isChecked); cameras.select(list);work { showCameras() } }
                 }
             })
         }
@@ -237,8 +335,37 @@ class MainActivity : Activity() {
     private fun refresh() {
         if (isFinishing||isDestroyed) return
         val running=Live.running.get()
-        if (running!=lastRun) { lastRun=running; if (!running) work { showCameras() } }
-        controls.visibility=if (running) View.GONE else View.VISIBLE
+        if (running!=wasRunning) {
+            wasRunning=running
+            results=!running && Live.message.startsWith("Run finished")
+            console.show(false)
+            if (!running) work { showCameras() }
+            scroll.smoothScrollTo(0,0)
+        }
+        val power=getSystemService(PowerManager::class.java)!!.isIgnoringBatteryOptimizations(packageName)
+        val restricted=getSystemService(ActivityManager::class.java)!!.isBackgroundRestricted
+        val prepared=power && !restricted && (perms.toList()+Manifest.permission.WAKE_LOCK).all { checkSelfPermission(it)==0 }
+        val home=!running && prepared && connected
+        live.show(running)
+        chip.show(home && !results)
+        controls.show(home && !results)
+        telemetry.show(running || home && results)
+        review.show(home && results)
+        if(sheet==null) {
+            setup.show(!running && !prepared)
+            auth.show(!running && prepared && !connected)
+            tools.show(false)
+        }
+        gear.text=if(available) "⚙•" else "⚙"
+        note.show(!running && !results)
+        note.text=when {
+            !prepared -> "Step 1 of 2 · Prepare phone"
+            !connected -> "Step 2 of 2 · Select cameras"
+            Live.message.startsWith("Run finished") || Live.message=="Ready for setup" -> if(hasRun) "Previous session saved on this phone" else "16 tests · Setup available in ⚙"
+            else -> Live.message
+        }
+        meters.text=Live.meters
+        meters.show(Live.meters.isNotBlank())
         stop.visibility=if (running) View.VISIBLE else View.GONE
         status.text=Live.message
         skipWait.visibility=if (running && Live.waitLabel.isNotEmpty()) View.VISIBLE else View.GONE
@@ -246,21 +373,48 @@ class MainActivity : Activity() {
         val q=Live.question
         val qid=q?.id ?: if (running) 1L else 0L
         if (qid!=questionId) {
+            live.background=shape(Color.WHITE).apply { if(q!=null) setStroke(2.px(),Color.rgb(239,179,66)) }
             manual.removeAllViews()
+            voiceLabel=null
             questionId=qid
             if (q!=null) {
+                manual.label("ACTION REQUIRED    ·    ${Live.stepId}",13,Color.rgb(154,81,0),true)
                 manual.label(q.text,16,ink,true)
-                q.answers.forEachIndexed { i,choice ->
-                    manual.action(choice,i==0) { Live.answers.offer(q.id to choice) }
+                Live.voice?.let { v ->
+                    voiceLabel=manual.label("",14,teal,true)
+                    manual.action("Listen to camera") { v.listen() }
+                    manual.action("Record & send voice · 5 s") {
+                        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=0)
+                            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),40)
+                        else v.talk()
+                    }
+                    manual.action("Stop microphone and listening") { v.stop() }
                 }
+                val small=row()
+                q.answers.forEachIndexed { i,choice ->
+                    val b=manual.action(choice,i==0) { Live.answers.offer(q.id to choice) }
+                    if(choice in listOf("Retry","Skip")) { manual.removeView(b);small.cell(b) }
+                }
+                manual.add(small,margin=8)
                 scroll.post { scroll.smoothScrollTo(0,0) }
-            } else if (running) manual.label("No user action required",15,teal,true)
+            } else if (running) manual.add(pill("✓  No user action required",teal,Color.rgb(223,249,239)))
         }
+        Live.voice?.let { v -> voiceLabel?.text="${if(v.recording) "Recording" else "Mic off"} · Sent ${v.sent} · Played ${v.played}  ${v.error}" }
         val j=Live.journal
         if (j!=null) {
             val rows=j.snapshot()
             val needs=Live.needs
             val groups=needs.groupBy { it.id.take(3) }.values.map { g -> g.map { rows[it.id]?.state } }
+            val states=groups.map { g -> when {
+                g.any { it==null || it=="RUNNING" || it=="WAIT" } -> "Pending"
+                "FAILED" in g -> "Failed"
+                "PARTIAL" in g -> "Partial"
+                "SKIP" in g -> "Skipped"
+                else -> "Pass"
+            } }
+            resume=hasRun && states.any { it!="Pass" }
+            hero.text=if(resume) "▶\nResume remaining\n& failed tests" else "▶\nStart Tests &\nBenchmarks"
+            fresh.show(resume);last.show(hasRun);controls.getChildAt(3).show(hasRun)
             val done=groups.count { g -> g.all { it in listOf("PASS","FAILED","PARTIAL","SKIP") } }
             val failed=groups.count { g -> g.any { it=="FAILED"||it=="PARTIAL" } }
             val skipped=groups.count { g -> "SKIP" in g }
@@ -269,6 +423,11 @@ class MainActivity : Activity() {
             val elapsed=(end-j.since).coerceAtLeast(0)/1000
             tally.text="$done / 16 complete  ·  ${16-done} remaining  ·  %02d:%02d:%02d\n$failed with failures  ·  $skipped with skips".format(elapsed/3600,elapsed/60%60,elapsed%60)
             if (reviewed!=rows) {
+                stats.removeAllViews()
+                listOf("Pass","Partial","Failed","Skipped").forEach { k ->
+                    val color=when(k) { "Pass"->teal; "Failed"->Color.rgb(158,38,54); "Partial"->Color.rgb(135,79,0);else->muted }
+                    stats.cell(pill("${states.count { it==k }}\n$k",color,pale))
+                }
                 reviewed=rows
                 val ledger=Ledger(needs,rows)
                 summary.text="${ledger.resolved} resolved   ·   ${ledger.gaps.size} flagged"
@@ -277,19 +436,26 @@ class MainActivity : Activity() {
         if (console.visibility==View.VISIBLE) console.text=Live.console().takeLast(18000)
         if (tick()-lastNetwork>1600) {
             lastNetwork=tick()
-            val a=Hotspot.scan().joinToString { "${it.name}   ${it.cidr}" }
-            val caps=getSystemService(android.net.ConnectivityManager::class.java)!!
-            val internet=caps.getNetworkCapabilities(caps.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)==true
-            net.text="${a.ifBlank { "Hotspot not detected" }}   ·   ${if (internet) "Online" else "No validated internet"}"
+            val ap=Hotspot.scan().firstOrNull()
+            val links=Hotspot.upstream(getSystemService(android.net.ConnectivityManager::class.java)!!)
+            val green=Color.rgb(223,249,239)
+            val amber=Color.rgb(255,244,215)
+            net.text=ap?.let { "Hotspot ON · ${it.name}\n${it.gateway}" } ?: "Hotspot OFF"
+            net.background=shape(if(ap==null) amber else green)
+            upstream.text=if(links.isEmpty()) "Mobile data OFF\nOffline" else "${links.joinToString(" + ")}\nOnline"
+            upstream.background=shape(if(links.isEmpty()) amber else pale)
+            upstream.setTextColor(if(links.isEmpty()) Color.rgb(134,75,0) else blue)
+            if(!checked && !running && links.isNotEmpty()) {
+                checked=true
+                work { runCatching { Updater(this).latest() }.getOrNull()?.let { runOnUiThread { available=true } } }
+            }
             fun grant(perm: String)=if (checkSelfPermission(perm)==0) "granted" else "needed"
-            val power=getSystemService(PowerManager::class.java)!!.isIgnoringBatteryOptimizations(packageName)
-            val restricted=getSystemService(ActivityManager::class.java)!!.isBackgroundRestricted
             access.text="Notifications ${grant(perms[0])}  ·  Nearby ${grant(perms[1])}\nBattery ${if(power) "exempt" else "optimised"}  ·  Background ${if(restricted) "restricted" else "allowed"}\nWake lock ${grant(Manifest.permission.WAKE_LOCK)}"
         }
         handler.postDelayed({ refresh() },600)
     }
     override fun onResume() { super.onResume(); handler.removeCallbacksAndMessages(null); refresh() }
-    override fun onPause() { handler.removeCallbacksAndMessages(null); super.onPause() }
+    override fun onPause() { Live.voice?.stop(); handler.removeCallbacksAndMessages(null); super.onPause() }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun login() {
@@ -355,7 +521,7 @@ class MainActivity : Activity() {
         val dual=box.field("Dual decode (seconds)",current.dual.toString())
         val warm=box.field("Offline soak (seconds)",current.warm.toString())
         val ttl=box.field("Ticket checkpoints in seconds, comma-separated",current.checkpoints.joinToString(","))
-        val rdt=box.field("Optional RDT read query, e.g. {\"command\":6}",current.rdt)
+        val rdt=box.field("Optional filter for command 11, e.g. {\"command\":11,\"body\":{}}",current.rdt)
         AlertDialog.Builder(this).setTitle("Options for the next new run").setView(ScrollView(this).apply { addView(box) })
             .setNegativeButton("Cancel",null).setPositiveButton("Save") { _,_ ->
                 try {
@@ -418,6 +584,7 @@ class MainActivity : Activity() {
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if (requestCode==40 && grantResults.firstOrNull()==0) Live.voice?.talk()
         if (requestCode==10) work {
             val denied=perms.filter { checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED }
             val j=Journal.open(this)
