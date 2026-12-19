@@ -14,9 +14,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
+      - name: Fetch and verify the triggering revision
+        run: |
+          set -euo pipefail
+          case ${#GITHUB_SHA} in
+            40) format=sha1 ;;
+            64) format=sha256 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin "$GITHUB_REF"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$GITHUB_SHA"
+          git checkout --detach "$GITHUB_SHA"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -25,7 +35,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.25.5'
-          cache-dependency-path: core-protocol/go.mod
+          cache-dependency-path: core-protocol/go.sum
       - name: Set build identity
         run: |
           version="0.1.0-dev.$GITHUB_RUN_NUMBER"
