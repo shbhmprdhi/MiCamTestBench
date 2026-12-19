@@ -1,0 +1,102 @@
+name: Build signed Android release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17.0.17+10'
+          cache: gradle
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.5'
+          cache-dependency-path: core-protocol/go.mod
+      - name: Set build identity
+        run: |
+          version="0.1.0-dev.$GITHUB_RUN_NUMBER"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          echo "APP_VERSION=$version" >> "$GITHUB_ENV"
+          echo "APK=MiCamTestBench-v$version.apk" >> "$GITHUB_ENV"
+      - name: Install pinned Android tools
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0" "ndk;28.2.13676358"
+      - name: Test protocol
+        working-directory: core-protocol
+        run: go test -mod=mod -race ./...
+      - name: Compile arm64 Android release
+        run: ./gradlew --no-daemon :core-protocol:bindGo :app:testReleaseUnitTest :app:assembleRelease --stacktrace
+      - name: Sign with repository keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ks=$(mktemp "$RUNNER_TEMP/sign.XXXXXXXX")
+          trap 'rm -f "$ks"' EXIT
+          printf %s "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$ks"
+          unset KEYSTORE_BASE64
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+            --ks "$ks" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --out "$APK" app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Verify signature, ABI, version and checksum
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --verbose --print-certs "$APK"
+          "$tools/zipalign" -c -P 16 4 "$APK"
+          [[ "$(unzip -Z1 "$APK" | awk -F/ '/^lib\/.*\.so$/ {print $2}' | sort -u)" == arm64-v8a ]]
+          unzip -Z1 "$APK" | grep -Fx 'lib/arm64-v8a/libgojni.so'
+          "$tools/aapt" dump badging "$APK" > "$RUNNER_TEMP/badging.txt"
+          grep -F "name='dev.micam.bench' versionCode='$GITHUB_RUN_NUMBER' versionName='$APP_VERSION'" "$RUNNER_TEMP/badging.txt"
+          sha256sum "$APK" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-arm64-${{ github.run_number }}
+          if-no-files-found: error
+          path: |
+            MiCamTestBench-v*.apk
+            SHA256SUMS.txt
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: signed-arm64-${{ github.run_number }}
+      - name: Publish verified APK and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "MiCamTestBench $GITHUB_REF_NAME" --generate-notes \
+            --notes "Android versionCode=$GITHUB_RUN_NUMBER" \
+            "MiCamTestBench-$GITHUB_REF_NAME.apk" SHA256SUMS.txt
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets,url
