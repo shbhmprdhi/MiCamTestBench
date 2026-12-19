@@ -1,0 +1,285 @@
+package dev.micam.bench
+
+import bridge.Bridge
+import bridge.Session
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.abs
+
+fun Runner.verified(n: Int): Long {
+    val row=j.snapshot()["T07.$n.2k"]
+    check(row?.state=="PASS") { "No measured 2K subtype for camera $n. Repeat T07." }
+    return JSONObject(row!!.payload).getLong("quality")
+}
+fun Runner.quality(n: Int) = runCatching { verified(n) }.getOrDefault(0L)
+fun Session.metrics() = JSONObject(stats())
+fun Session.request(op: Long, body: String="", response: Long=op+1): JSONObject =
+    JSONObject(command(op,body,response))
+fun Runner.control(s: Session, op: Long, body: String=""): JSONObject {
+    val r=s.request(op,body)
+    trace(r)
+    val code=r.optJSONObject("reply")?.optInt("ret",0) ?: 0
+    check(code==0) { "MISS ${op.toString(16)} returned $code" }
+    return r
+}
+
+fun Runner.dropped() {
+    readyAfter=System.currentTimeMillis()+cfg.cool*1000L
+    v.put("cooldown",obj("until" to readyAfter))
+}
+fun Runner.open(n: Int, transport: String="udp", reuse: JSONObject?=null, ignoreWait: Boolean=false): Session {
+    val d=camera(n)
+    val delay=(readyAfter-System.currentTimeMillis()).coerceAtMost(cfg.cool*1000L)
+    if (!ignoreWait && delay>0) {
+        countdown(((delay+999)/1000).toInt(),"Camera recycle wait","Override wait")
+        readyAfter=0
+        v.clear("cooldown")
+    }
+    val t=reuse ?: freshTicket(d)
+    val (cidr,ip)=resolve(d)
+    check(t.getString("did")==d.did)
+    val s=Bridge.open(cidr,ip,transport,t.toString())
+    trace(s.metrics())
+    return s
+}
+fun Runner.close(s: Session, abrupt: Boolean=false) {
+    try {
+        if (abrupt) dropped() else trace(s.request(0x103,"",0))
+    } catch (e: Exception) { dropped(); trace(problem(e)); throw e }
+    finally { s.close() }
+}
+fun Runner.withStream(n: Int,transport: String="udp",block: (Session)->JSONObject): JSONObject {
+    val s=open(n,transport)
+    try { return block(s) } finally { close(s) }
+}
+fun Runner.frames(s: Session, q: Long, decode: Boolean=false, timeout: Long=8500): JSONObject {
+    s.start(q,decode)
+    val end=tick()+timeout
+    while(tick()<end) {
+        pause(140)
+        val m=s.metrics()
+        check(m.optString("error").isBlank()) { m.optString("error") }
+        if (m.optInt("frames")>=2) return m
+    }
+    trace(s.metrics())
+    error("No HEVC pictures at subtype $q in ${timeout}ms")
+}
+
+private fun Runner.subtype(n: Int, q: Int) = withStream(n) { s ->
+    frames(s,q.toLong())
+    val deadline=tick()+8500
+    var m=s.metrics()
+    while (tick()<deadline && (m.optInt("gop_frames")==0 || m.optInt("frames")<45)) {
+        pause(250)
+        m=s.metrics()
+    }
+    val missing=listOf("vps","sps","pps","idr_seen").filterNot { m.optBoolean(it) } +
+        listOf("gop_frames","gop_ms","fps","kbps","profile_idc","level_idc").filter { m.optDouble(it,0.0)<=0 }
+    if (missing.isNotEmpty() || m.optLong("age_ms")>2000 || m.optString("error").isNotEmpty())
+        m.flag(FAIL,"Incomplete or stalled HEVC sample $missing","Repeat this subtype after session cooldown and check keyframe cadence.")
+    m.put("quality",q)
+}
+
+private fun Runner.audio(n: Int) = withStream(n) { s ->
+    frames(s,quality(n))
+    val reported=try { control(s,0x10B) } catch (e: Exception) { problem(e).also { trace(it) } }
+    pause(3500)
+    val m=s.metrics()
+    val codec=m.optString("audio")
+    val format=reported.optJSONObject("reply")?.toString()?.lowercase().orEmpty()
+    val advertised=when {
+        "opus" in format -> "Opus"
+        "711a" in format || "pcma" in format -> "PCMA"
+        else -> ""
+    }
+    m.put("format_response",reported)
+    if (codec=="unknown" || advertised.isBlank()) m.flag(FAIL,"Could not compare a format reply with measured codec",
+        "Repeat T08 with a stable stream, then inspect packet size and the 0x10C response.")
+    else m.put("mismatch",!codec.startsWith(advertised))
+    m
+}
+
+private fun Runner.talk(n: Int): JSONObject {
+    val codec=j.snapshot()["T08.$n.format"]?.let { JSONObject(it.payload).optString("audio") }.orEmpty()
+    val options=listOf("PCMA8","PCMA16","Opus20")
+    ask("Check both directions on camera $n.\n1. Stand a comfortable distance from its speaker.\n2. Tap Done for a 1.5 second 1 kHz tone.\n3. Listen for clipping or silence. The bench keeps incoming video and audio open.")
+    return withStream(n) { s ->
+        frames(s,quality(n))
+        val trials=JSONArray()
+        var clean=false
+        var full=false
+        val order=(listOf(codec).filter { it in options } + options).distinct()
+        for ((index,mode) in order.withIndex()) {
+            if (index>0 && ask("Camera $n · Try the next codec $mode for the same short tone?",listOf("Play","End sweep"))=="End sweep") break
+            val packets=try { tone(mode) } catch (e: Exception) {
+                trials.put(problem(e).put("mode",mode)); trace(problem(e)); continue
+            }
+            val before=s.metrics()
+            val ack: JSONObject
+            val during: JSONObject
+            try {
+                ack=control(s,0x106)
+                val start=tick()
+                for ((i,p) in packets.withIndex()) {
+                    pause(start+20*i-tick())
+                    ensure()
+                    s.sendAudio(if (mode=="Opus20") 1032L else 1027L,p)
+                }
+                during=s.metrics()
+            } finally { trace(s.request(0x108,"",0)) }
+            pause(950)
+            val after=s.metrics()
+            val verdict=ask("Camera $n · How did the $mode tone sound? Check that it stopped.",listOf("Clean","Crackling","Distorted","Silent","Still playing"))
+            clean=verdict=="Clean"
+            full=during.getInt("frames")>before.getInt("frames") && during.getInt("audio_frames")>before.getInt("audio_frames") &&
+                after.getInt("audio_frames")>during.getInt("audio_frames")
+            val event=obj("codec" to mode,"speaker_ack" to ack,"verdict" to verdict,"full_duplex" to full,
+                "before" to before,"during" to during,"after" to after)
+            trials.put(event);trace(event)
+            if (verdict=="Still playing") { trace(s.request(0x108,"",0)); break }
+            if (clean) break
+        }
+        val out=obj("detected" to codec,"trials" to trials,"clean" to clean,"full_duplex" to full)
+        if (!clean || !full || codec !in options || trials.objects().any { it.has("cause") })
+            out.flag(FW,"Incomplete duplex or codec confirmation","Inspect individual speaker attempts and repeat with a verified T08 format.")
+        out
+    }
+}
+
+fun Runner.nudge(d: JSONObject, op: Int): JSONObject {
+    val result=miio(d,"set_motor",obj("operation" to op))
+    return result
+}
+private fun Runner.ptz(n: Int, path: String): JSONObject {
+    val d=camera(n)
+    val session=try { open(n) } catch (e: Exception) {
+        if (path=="miss") throw e
+        trace(problem(e)); null
+    }
+    var decoder: Decode?=null
+    try {
+        if (session!=null) {
+            try {
+                frames(session,quality(n),true)
+                decoder=Decode(session,true)
+                pause(2600)
+            } catch (e: Paused) { throw e } catch (e: Exception) { trace(problem(e)) }
+        }
+        val moves=JSONArray()
+        val shifts=mutableListOf<Int>()
+        var coords=true
+        for (op in 1..4) {
+            ensure()
+            decoder?.arm()
+            val result=if(path=="miss") control(session!!,0x112,obj("operation" to op).toString()) else nudge(d,op)
+            val reply=result.optJSONObject("reply")
+            val position=reply?.optJSONObject("params") ?: reply
+            if (position?.has("angle")!=true || !position.has("elevation")) coords=false
+            pause(3400)
+            val motion=decoder?.displacement(op<=2)
+            if (motion!=null) shifts+=abs(motion.getInt("signed_px"))
+            val m=obj("operation" to op,"ack" to result,"motion" to motion)
+            trace(m);moves.put(m)
+        }
+        val out=obj("moves" to moves,"coordinates" to coords,"decoder" to decoder?.stats())
+        if (shifts.size==4) {
+            out.put("horizontal_asymmetry_px",shifts[0]-shifts[1]).put("vertical_asymmetry_px",shifts[2]-shifts[3])
+        } else {
+            out.put("visual",ask("Camera $n · $path motion timing was inconclusive. Did you see left, right, up and down movement?",listOf("All four","Some motion","None","Unsure")))
+            out.flag(APP,"Missing reliable frame differences or hardware decode","Repeat with a high-contrast static scene and verified 2K quality.")
+        }
+        if (!coords) out.flag(if(shifts.size==4) FW else APP,"Coordinates absent. Measured ${shifts.size}/4 displacements.",
+            "Use image-based alignment and repeat with a static scene. Avoid open-loop presets.")
+        return out
+    } finally { decoder?.close(); session?.let { close(it) } }
+}
+
+fun Runner.pair(decode: Boolean, block: (List<Session>,List<Decode>)->JSONObject): JSONObject {
+    val streams=mutableListOf<Session>()
+    val decoders=mutableListOf<Decode>()
+    try {
+        for (n in 1..2) {
+            val q=verified(n)
+            val s=open(n)
+            streams+=s
+            frames(s,q,decode)
+            if (decode) decoders+=Decode(s,false)
+        }
+        return block(streams,decoders)
+    } finally {
+        decoders.forEach { it.close() }
+        val failures=streams.mapNotNull { runCatching { close(it) }.exceptionOrNull() }
+        if(failures.isNotEmpty() && !Live.stop) throw failures.first()
+    }
+}
+
+fun Runner.soak(streams: List<Session>, decoders: List<Decode>, seconds: Int, offline: Boolean): JSONObject {
+    val start=resources(c)
+    val deadline=tick()+seconds*1000L
+    val initial=streams.map { it.metrics() }
+    var worst=0L
+    var interrupted=false
+    var lostInternetCondition=false
+    Live.endWait=false
+    Live.waitLabel="End soak early"
+    var next=0L
+    try {
+        while(tick()<deadline) {
+            pause(500)
+            if (Live.endWait) { interrupted=true; break }
+            if (offline && !hot.offline()) lostInternetCondition=true
+            val now=streams.map { it.metrics() }
+            worst=maxOf(worst,now.maxOf { it.optLong("age_ms") })
+            Live.message="$key · ${(deadline-tick())/1000}s left · ${now.joinToString(" / ") { "%.1f fps".format(it.optDouble("fps",0.0)) }}"
+            if (tick()>=next) {
+                trace(obj("samples" to JSONArray(now),"decode" to JSONArray(decoders.map { it.stats() }),"host" to resources(c)))
+                next=tick()+10000
+            }
+            if (worst>15000) break
+        }
+    } finally { Live.waitLabel="" }
+    val end=resources(c)
+    val diff=obj()
+    start.keys().forEach { diff.put(it,end.getLong(it)-start.getLong(it)) }
+    val final=streams.map { it.metrics() }
+    val out=obj("initial" to JSONArray(initial),"final" to JSONArray(final),"decode" to JSONArray(decoders.map { it.stats() }),
+        "resource_delta" to diff,"max_frame_age_ms" to worst,"internet_returned" to lostInternetCondition,"early_stop" to interrupted)
+    val invalid=final.any { it.optInt("width")!=2304 || it.optInt("height")!=1296 || it.optString("error").isNotEmpty() || it.optInt("stalls")>0 }
+    val decodeFailed=decoders.any { it.stats().let { s -> s.optInt("images")==0 || s.optString("error").isNotEmpty() || !s.optBoolean("low_latency") } }
+    if (interrupted || invalid || worst>2000 || lostInternetCondition || decodeFailed)
+        out.flag(when { interrupted -> SKIP; decodeFailed -> OS; else -> FAIL },
+            "Incomplete dual 2K run, stall, decoder limitation or network change. Inspect final counters.",
+            "Repeat the full soak after checking both subtypes, decoder instances and mobile data state.")
+    return out
+}
+
+fun Runner.mediaTests() {
+    for (n in 1..2) for (p in listOf("udp","tcp")) step("T06.$n.$p") {
+        withStream(n,p) { s ->
+            frames(s,0)
+            pause(4500)
+            val m=s.metrics()
+            m.put("direct_lan",true)
+            if (m.optLong("age_ms")>2000 || m.optInt("stalls")>0 || m.optString("error").isNotEmpty())
+                m.flag(FAIL,"Stream stopped or stalled","Compare UDP and TCP on the same SoftAP.")
+            m
+        }
+    }
+    for(n in 1..2) {
+        for(q in 0..5) step("T07.$n.q$q") { subtype(n,q) }
+        step("T07.$n.2k") {
+            val found=(0..5).filter { q ->
+                val result=j.snapshot()["T07.$n.q$q"] ?: return@filter false
+                val m=JSONObject(result.payload)
+                m.optInt("width")==2304 && m.optInt("height")==1296 && m.optInt("frames")>1
+            }
+            check(found.isNotEmpty()) { "No confirmed 2304 × 1296 subtype" }
+            obj("quality" to (found.firstOrNull { it!=0 } ?: found.first()),"all" to JSONArray(found))
+        }
+    }
+    for(n in 1..2) step("T08.$n.format") { audio(n) }
+    for(n in 1..2) step("T09.$n.talk") { camera(n); talk(n) }
+    for(n in 1..2) for(p in listOf("miss","miio")) step("T10.$n.$p") { ptz(n,p) }
+    step("T11.dual") { pair(true) { streams,decoders -> soak(streams,decoders,cfg.dual,false) } }
+    for (kind in listOf("clean","hard","second")) step("T12.$kind") { sessionLimit(kind) }
+}

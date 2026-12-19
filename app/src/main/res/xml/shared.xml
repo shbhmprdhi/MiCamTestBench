@@ -1,0 +1,4 @@
+<paths>
+    <cache-path name="reports" path="reports/"/>
+    <cache-path name="updates" path="updates/"/>
+</paths>

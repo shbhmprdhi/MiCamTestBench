@@ -1,0 +1,212 @@
+package dev.micam.bench
+
+import bridge.Session
+import org.json.JSONArray
+import org.json.JSONObject
+
+fun Runner.sessionLimit(mode: String): JSONObject {
+    val q=quality(1)
+    val first=open(1)
+    var closed=false
+    try {
+        frames(first,q)
+        if (mode=="second") {
+            val begin=tick()
+            val start=first.metrics()
+            val second=open(1)
+            try {
+                val joined=frames(second,q)
+                pause(10000)
+                val a=first.metrics()
+                val b=second.metrics()
+                val active=listOf(a,b).all { it.optLong("age_ms")<2000 && it.optString("error").isBlank() }
+                val out=obj("before" to start,"first" to a,"second" to b,"concurrent" to active,
+                    "join" to joined,"duration_ms" to tick()-begin)
+                if (!active) out.flag(FW,"Two streams did not remain active for 10 seconds","Share one live session between clients.")
+                return out
+            } finally { close(second) }
+        }
+        val t=freshTicket(camera(1))
+        closed=true
+        close(first,mode=="hard")
+        val start=tick()
+        val attempts=JSONArray()
+        val offsets=if(mode=="hard") listOf(0,cfg.cool) else listOf(0)
+        for (offset in offsets.distinct()) {
+            if (offset>0) countdown(((start+offset*1000-tick()).coerceAtLeast(0)/1000).toInt(),"Recycle lock measurement","Override wait")
+            val attempt=tick()-start
+            try {
+                val next=open(1,reuse=t,ignoreWait=true)
+                try {
+                    val media=frames(next,q)
+                    val delay=tick()-start
+                    attempts.put(obj("attempt_ms" to attempt,"first_frame_ms" to delay,"stream" to media))
+                    readyAfter=0
+                    v.clear("cooldown")
+                    val out=obj("attempts" to attempts,"reconnected_ms" to delay)
+                    if (attempts.length()>1) out.flag(FW,"Immediate reconnect failed. Only a bound on recycle time was measured.",
+                        "Use the successful interval as a conservative cooldown.")
+                    return out
+                } finally { close(next) }
+            } catch(e: Paused) { throw e } catch(e: Exception) {
+                val data=problem(e).put("attempt_ms",attempt)
+                attempts.put(data);trace(data)
+            }
+        }
+        return obj("attempts" to attempts).flag(FAIL,"No successful reconnect","Inspect session clearance and compare a fresh online ticket.")
+    } finally { if (!closed) close(first) }
+}
+
+private fun Runner.online() {
+    if (!hot.online()) ask("A fresh cloud ticket is required.\n1. Keep the hotspot on.\n2. Restore mobile data and wait for internet validation.",detect={ hot.online() })
+}
+private fun Runner.goOffline() {
+    ask("Measure operation without cloud access.\n1. Turn mobile data OFF. Leave the hotspot ON.\n2. Disable other internet connections. Do not use airplane mode.\n3. Keep both cameras powered.",detect={ hot.offline() })
+}
+private fun Runner.checkOffline() {
+    check(hot.offline()) { "Internet returned or the hotspot disappeared. Offline measurement invalid." }
+}
+private fun Runner.cachedTest(t: JSONObject): JSONObject {
+    checkOffline()
+    val s=open(1,reuse=t,ignoreWait=true)
+    try {
+        val data=frames(s,quality(1))
+        checkOffline()
+        return data.put("ticket_age_ms",System.currentTimeMillis()-t.getLong("issued_ms"))
+    } finally { close(s) }
+}
+
+private fun Runner.ttl() {
+    val pending=cfg.checkpoints.filter { needed("T14.$it") }
+    if (pending.isEmpty()) return
+    var t: JSONObject?=null
+    var zero=0L
+    var setupError: Exception?=null
+    var previous=0
+    for (at in pending) step("T14.$at") {
+        if (setupError!=null) throw setupError!!
+        if (t==null) {
+            try {
+                online()
+                val fresh=freshTicket(camera(1))
+                v.put("cold-${camera(1).did}",fresh)
+                val session=open(1,reuse=fresh)
+                try {
+                    frames(session,quality(1))
+                    goOffline()
+                } finally { close(session) }
+                zero=tick()
+                t=fresh
+                trace(obj("closed_at_ms" to zero,"ticket_issued_ms" to fresh.getLong("issued_ms")))
+            } catch (e: Exception) { setupError=e; throw e }
+        }
+        while(tick()-zero<at*1000L) {
+            checkOffline()
+            Live.message="T14 · Offline ticket at ${at}s · ${at-(tick()-zero)/1000}s left"
+            pause(350)
+        }
+        val actual=tick()-zero
+        val event=obj("checkpoint_s" to at,"elapsed_ms" to actual,"previous_s" to previous)
+        previous=at
+        trace(event)
+        try {
+            event.put("reconnect",cachedTest(t!!))
+            if (actual-at*1000L>2000) event.flag(FAIL,"Checkpoint more than two seconds late","Increase checkpoint spacing and rerun T14.")
+            event
+        } catch (e: Paused) { throw e } catch (e: Exception) {
+            trace(problem(e))
+            event.put("error",problem(e)).flag(FAIL,"Offline reconnect failed at ${actual}ms. Expiry is unproven.",
+                "Compare a fresh online session and repeat after the recycle period.")
+        }
+    }
+}
+private fun Runner.coldBoot() {
+    val ids=listOf("rejoin","info","motor","write","search","cached")
+    if (ids.none { needed("T15.$it") }) return
+    var acknowledged=false
+    var deadline=0L
+    for (id in ids) step("T15.$id") {
+        val d=camera(1)
+        if (!acknowledged) {
+            if (!hot.offline()) goOffline()
+            ask("Measure camera 1 after an offline boot.\n1. Confirm mobile data stays off and hotspot stays on.\n2. Unplug camera 1 (DID ${d.did.takeLast(4)}), wait 10 seconds, then reconnect power.\n3. Tap Done as power returns.")
+            checkOffline()
+            acknowledged=true
+            route.clear()
+            deadline=tick()+180000
+        }
+        checkOffline()
+        fun poll(type: String): JSONObject {
+            var last: Exception?=null
+            do {
+                checkOffline()
+                try { return search(d,type,"",1250).put("ms_after_confirmation",tick()-deadline+180000) }
+                catch(e: Exception) { last=e }
+                if (type=="miio" && id=="rejoin") {
+                    try { return search(d,"cs2","",1250).put("ms_after_confirmation",tick()-deadline+180000) }
+                    catch (_: Exception) { /* Retry both known discovery types until the deadline. */ }
+                }
+                Live.message="T15 · Waiting for camera 1 · ${((deadline-tick())/1000).coerceAtLeast(0)}s left"
+                pause(1500)
+            } while (tick()<deadline)
+            throw last ?: IllegalStateException("No reply in 180 seconds")
+        }
+        val result=when(id) {
+            "rejoin" -> poll("miio")
+            "search" -> poll("cs2")
+            "info" -> info(d)
+            "motor" -> {
+                val left=nudge(d,1)
+                pause(3500)
+                obj("left" to left,"right" to nudge(d,2))
+            }
+            "write" -> led(d)
+            else -> cachedTest(v.get("cold-${d.did}") ?: cached(d))
+        }
+        checkOffline()
+        result
+    }
+}
+fun Runner.offline() {
+    step("T13.warm") {
+        online()
+        pair(false) { sessions,_ ->
+            goOffline()
+            val starts=cameras.map { runCatching { search(it,"miio").getLong("stamp") }.getOrNull() }
+            val result=soak(sessions,emptyList(),cfg.warm,true)
+            val ends=cameras.map { runCatching { search(it,"miio").getLong("stamp") }.getOrNull() }
+            result.put("miio_clock_start",JSONArray(starts)).put("miio_clock_end",JSONArray(ends))
+            if (starts.indices.any { starts[it]==null || ends[it]==null || ends[it]!! < starts[it]!! })
+                result.flag(FAIL,"Clock discontinuity or missing miIO reply. A reboot cannot be ruled out.","Compare boot logs and repeat the offline soak.")
+            else result.put("reboot_evidence","No clock regression. A warm stream and camera clock alone cannot prove a watchdog cause.")
+            result
+        }
+    }
+    ttl()
+    coldBoot()
+}
+fun Runner.extras() {
+    for(n in 1..2) {
+        step("T16.$n.device") {
+            camera(n)
+            online()
+            withStream(n) { s ->
+                val out=control(s,0x110)
+                if (out.optJSONObject("reply")==null) out.flag(APP,"Device did not return JSON","Capture the firmware-specific response format.")
+                out
+            }
+        }
+        step("T16.$n.rdt") {
+            camera(n)
+            online()
+            val custom=cfg.rdt.takeIf { it.isNotBlank() }?.let { JSONObject(it) }
+            val cmd=custom?.optLong("command",6) ?: 6L
+            val body=custom?.optJSONObject("body")?.toString().orEmpty()
+            withStream(n) { s ->
+                val r=JSONObject(s.probeRDT(cmd,body))
+                if (r.getInt("status")!=0) r.flag(FW,"Read query rejected","Confirm this model's RDT schema before implementing SD playback.")
+                r
+            }
+        }
+    }
+}

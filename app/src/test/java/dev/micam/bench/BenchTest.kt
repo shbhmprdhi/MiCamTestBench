@@ -1,0 +1,58 @@
+package dev.micam.bench
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class BenchTest {
+    private val needs = requirements(listOf(10,70,300,1800))
+
+    @Test fun emptyRunIsExplicit() {
+        val report=Ledger(needs,emptyMap())
+        assertEquals(16,report.results.length())
+        assertEquals(needs.size+5,report.gaps.size)
+        assertEquals(needs.size,needs.distinctBy { it.id }.size)
+        for (gap in report.gaps) {
+            for (key in listOf("classification","gap_id","related_test_id","status","missing_information",
+                    "reason_and_evidence","main_project_impact","recommended_resolution_path")) {
+                assertTrue(gap.getString(key).isNotBlank())
+            }
+            assertTrue(report.markdown().contains(gap.getString("gap_id")))
+        }
+        assertTrue(report.summary().has("main_project_readiness"))
+    }
+
+    @Test fun partialCameraDoesNotResolveWholeTest() {
+        val rows = needs.associate { it.id to Event(1,"fixture",1,it.id,"PASS","{}") }.toMutableMap()
+        assertEquals(5,Ledger(needs,rows).gaps.size)
+        val k="T07.2.q4"
+        rows[k]=Event(2,"fixture",1,k,"PARTIAL",obj("cause" to FW,"reason" to "No IDR").toString())
+        rows.remove("T15.info")
+        val report=Ledger(needs,rows)
+        assertEquals(7,report.gaps.size)
+        assertEquals("PARTIALLY_RESOLVED",report.results.getJSONObject("T07").getString("status"))
+        assertTrue(report.markdown().contains("No IDR"))
+    }
+
+    @Test fun nestedRedaction() {
+        val tokens=listOf("userId","serviceToken","passToken","ssecurity","email","phone","token","sign","client_private","BSSID")
+        val item=JSONObject()
+        tokens.forEach { item.put(it,"sentinel-$it") }
+        val raw=obj("reply" to JSONArray().put(item),"did" to "1234567890","error" to
+            "passToken=abc123 email@example.com +91 1234567890 112233445566778899aabbccddeeff00")
+        val json=Redact.clean(raw).toString()
+        for (s in listOf("sentinel-","abc123","example.com","1122334455667788","+91")) assertFalse(json.contains(s))
+        val clean=JSONObject(json)
+        assertEquals("1234567890",clean.getString("did"))
+        assertEquals("<REDACTED_13B>",clean.getJSONArray("reply").getJSONObject(0).getString("sign"))
+    }
+
+    @Test fun diagnosticPcmTiming() {
+        for ((id,n) in listOf("PCMA8" to 160,"PCMA16" to 320)) {
+            val frames=tone(id)
+            assertEquals(75,frames.size)
+            assertTrue(frames.all { it.size==n && it.toSet().size>=4 })
+        }
+    }
+}
