@@ -45,6 +45,10 @@ jobs:
           fi
           echo "APP_VERSION=$version" >> "$GITHUB_ENV"
           echo "APK=MiCamTestBench-v$version.apk" >> "$GITHUB_ENV"
+      - uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: 11076708
+          packages: ""
       - name: Install pinned Android tools
         run: sdkmanager "platforms;android-36" "build-tools;35.0.0" "ndk;28.2.13676358"
       - name: Test protocol

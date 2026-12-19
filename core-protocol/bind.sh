@@ -7,5 +7,6 @@ export PATH="$GOBIN:$PATH"
 mkdir -p build/native "$GOBIN"
 go mod download all
 go install -mod=mod golang.org/x/mobile/cmd/{gomobile,gobind}
-gomobile init
+# gomobile init would replace the pinned gobind with @latest.
+mkdir -p "$(go env GOPATH)/pkg/gomobile"
 gomobile bind -target=android/arm64 -androidapi 33 -o build/native/bridge.aar ./bridge
