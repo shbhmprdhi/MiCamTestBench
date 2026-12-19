@@ -28,6 +28,15 @@ data class SettingsData(val cool: Int = 65, val dual: Int = 300, val warm: Int =
 
 data class Question(val text: String, val answers: List<String>, val id: Long = System.nanoTime())
 object Live {
+    val skippedTests=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    @Volatile var feedbackKey=""
+    @Volatile var talkCamera=1
+    fun skipTest(test:String) {
+        if(test.length==3 && running.get() && stepId.take(3)==test) {
+            skippedTests.add(test)
+            voice?.stop()
+        }
+    }
     @Volatile var stepId=""
     @Volatile var meters=""
     @Volatile var voice: Voice?=null
@@ -59,6 +68,9 @@ class BenchService : Service() {
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!Live.running.compareAndSet(false,true)) return START_NOT_STICKY
+        Live.skippedTests.clear()
+        Live.stepId=""
+        Live.feedbackKey=""
         Live.stop=false
         Live.message="Preparing camera checks"
         val nm=getSystemService(NotificationManager::class.java)!!
@@ -86,7 +98,10 @@ class BenchService : Service() {
                     v.put("run_config",SettingsData.read(v,false).json().put("ids",ids))
                 } else require(v.get("run_config")?.getString("ids")==ids) { "Restore the original camera selection or start a new run" }
                 val cfg=SettingsData.read(v)
-                Live.needs=requirements(cfg.checkpoints)
+                Live.talkCamera=getSharedPreferences("bench_ui",0).getInt("talk_camera",1)
+                Live.needs=activeNeeds(cfg.checkpoints,Live.talkCamera)
+                v.put("run_config",v.get("run_config")!!.put("talk_camera",Live.talkCamera))
+                Cues.start()
                 val changed=AtomicBoolean(true)
                 Hotspot(this) { changed.set(true) }.use { hot ->
                     val runner=Runner(this,j,cameras,hot,cfg,changed,intent?.getStringExtra("only").orEmpty()) {
@@ -94,6 +109,7 @@ class BenchService : Service() {
                     }
                     runner.run()
                 }
+                Cues.finish()
                 Live.message="Run finished · Review flagged gaps"
             } catch (_: Paused) { Live.message="Paused · Your checkpoints have been saved" }
             catch (e: Exception) {
@@ -101,6 +117,7 @@ class BenchService : Service() {
                 runCatching { Live.journal?.record("run.error","FAILED",problem(e)) }
             } finally {
                 Live.question=null
+                Live.stepId=""
                 Live.waitLabel=""
                 if (wake.isHeld) wake.release()
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -134,6 +151,7 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
     var disputed=false
     private val initial=j.snapshot()
     fun needed(id: String):Boolean {
+        if(!inScope(id,Live.talkCamera)) return false
         val row=initial[id]
         return when(only) {
             "failed" -> row?.state in setOf("FAILED","PARTIAL","SKIP")
@@ -141,7 +159,11 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
             else -> id.startsWith("$only.")
         }
     }
-    fun ensure() { if (Live.stop) throw Paused() }
+    private var manual=false
+    fun ensure() {
+        if (Live.stop) throw Paused()
+        if (key.take(3) in Live.skippedTests) throw Skipped()
+    }
     fun trace(data: JSONObject) {
         j.record(key,"TRACE",data)
         Live.line("$key  ${Redact.clean(data)}")
@@ -166,9 +188,11 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
     fun ask(instructions: String, choices: List<String> = listOf("Done"), detect: (() -> Boolean)? = null): String {
         while (true) {
             ensure()
+            manual=true
             val q=Question(instructions,choices+listOf("Retry","Skip"))
             j.record(key,"WAIT",obj("instructions" to instructions))
             Live.question=q
+            if (detect==null || !detect()) Cues.action()
             progress("$key · Action needed")
             var reply=""
             try {
@@ -187,8 +211,13 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
     }
     fun step(id: String, block: () -> JSONObject) {
         if (!needed(id)) return
-        ensure()
+        if (Live.stop) throw Paused()
         key=id
+        manual=false
+        if (id.take(3) in Live.skippedTests) {
+            j.record(id,"SKIP",obj("cause" to SKIP,"reason" to "Skipped remainder of ${id.take(3)}"))
+            return
+        }
         Live.stepId=id
         Live.meters=""
         if (!id.startsWith("T14.") && !id.startsWith("T15.")) { disputed=false; manualOffline=false }
@@ -197,6 +226,7 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
         progress(Live.message)
         j.record(key,"RUNNING",obj("measurement" to label))
         try {
+            ensure()
             val result=block()
             ensure()
             if (disputed && !result.has("cause")) result.flag(SKIP,"Offline state was manually overridden with conflicting network evidence","Repeat with only the hotspot active.")
@@ -211,6 +241,9 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
         } catch (e: Exception) {
             j.record(key,"FAILED",problem(e))
             Live.line("$key  ${e.message}")
+        } finally {
+            if(manual) Live.feedbackKey=id
+            Live.waitLabel=""
         }
     }
     private val nudges = ArrayDeque<Long>()

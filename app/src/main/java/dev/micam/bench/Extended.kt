@@ -121,7 +121,7 @@ fun Runner.sweep(n:Int):JSONObject {
                 }
                 sample.put("request",body)
             }
-        } catch(e:Paused) {throw e} catch(e:Exception) { problem(e).put("request",params) }
+        } catch(e:Paused) {throw e} catch(e:Skipped) {throw e} catch(e:Exception) { problem(e).put("request",params) }
         val ok=m.optInt("width")>0 && m.optInt("height")>0 && m.optInt("frames")>1 &&
             m.optString("error").isEmpty() && m.optLong("age_ms")<2000
         if(!ok) missing++

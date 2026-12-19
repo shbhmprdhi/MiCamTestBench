@@ -103,4 +103,17 @@ class BenchTest {
         assertEquals(previous.size,report.resolved)
         assertTrue(newKeys.all { n -> report.gaps.any { it.getString("gap_id")==n.id } })
     }
+
+    @Test fun scopedTalkAndFeedback() {
+        val plan=activeNeeds(listOf(10),1)
+        assertTrue(plan.any { it.id=="T09.1.voice" })
+        assertFalse(plan.any { it.id=="T09.2.voice" || it.id=="T09.2.talk" })
+        assertTrue(plan.any { it.id=="T09.2.siren" })
+        assertTrue(inScope("T09.2.voice",0))
+        assertFalse(inScope("T09.1.voice",2))
+        val note=Event(2,"run",1,"T09.1.voice.feedback","NOTE",obj("note" to "echo").toString())
+        val ledger=Ledger(plan,mapOf(note.key to note))
+        assertEquals(0,ledger.resolved)
+        assertTrue(ledger.summary().getJSONArray("operator_feedback").toString().contains("echo"))
+    }
 }

@@ -27,6 +27,12 @@ val impacts = listOf("Decoder, audio and interface selection", "Session handoff 
     "Reconnect policy", "Offline continuity", "Ticket refresh policy", "Cold-start fallback", "Storage browser design")
 
 data class Need(val id: String, val label: String, val path: String = "Repeat this measurement on both paired units. Inspect the last event for the step before choosing a production default.")
+fun inScope(id:String, camera:Int):Boolean {
+    val match=Regex("""T09\.(1|2)\.(talk|voice)""").matchEntire(id) ?: return true
+    return camera==0 || match.groupValues[1].toInt()==camera
+}
+fun activeNeeds(checks:List<Int>,camera:Int)=requirements(checks).filter { inScope(it.id,camera) }
+
 fun requirements(checks: List<Int>) = buildList {
     fun need(id: String, label: String) { add(Need(id, label)) }
     need("T16.plugin","Official 029b06 plugin command evidence")
@@ -127,14 +133,16 @@ class Ledger(val needs: List<Need>, val rows: Map<String,Event>) {
                 "CS2 reports reorder, discard and sequence gaps. Retransmitted packets can conceal radio loss.",
                 "Adaptive buffering thresholds","Use application-level gap measurements or a controlled access point with radio counters.","PARTIALLY_RESOLVED")
         }
-        rows.filter { (k,e) -> needs.none { it.id==k } && e.state in setOf("FAILED","PARTIAL","SKIP","RUNNING","WAIT") }
+        rows.filter { (k,e) -> !Regex("""T09\.[12]\.(talk|voice)""").matches(k) && needs.none { it.id==k } && e.state in setOf("FAILED","PARTIAL","SKIP","RUNNING","WAIT") }
             .forEach { (k,e) ->
                 val data = JSONObject(e.payload)
                 gap(k,k.take(3),data.optString("cause",SKIP),data.optString("missing",k),
                     data.optString("reason",e.state)+" · event ${e.seq}", "Run completeness","Resolve the recorded condition and resume the affected test.")
             }
     }
-    fun summary() = obj("tests" to results, "unresolved_gaps_and_limitations" to JSONArray(gaps),
+    fun summary() = obj("tests" to results,
+        "talkback_scope" to JSONArray(needs.filter { it.id.endsWith(".voice") }.map { it.id }),
+        "operator_feedback" to JSONArray(rows.values.filter { it.state=="NOTE" }.map { it.json() }), "unresolved_gaps_and_limitations" to JSONArray(gaps),
         "main_project_readiness" to obj("resolved_requirements" to resolved,"baseline_requirements" to needs.size,
             "flagged" to gaps.size,"review_required" to gaps.isNotEmpty(),"status" to if (resolved==needs.size) "EXTERNAL_CHECKS_PENDING" else "INCOMPLETE"))
     fun markdown() = buildString {

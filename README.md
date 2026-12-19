@@ -6,11 +6,19 @@ Personal Android test bench for two stock Xiaomi MJSXJ18CM cameras paired to Xia
 
 A green build verifies software, packaging and signing. Only an on-device report can establish which firmware, transport, 2K subtype, speaker codec or offline behavior these particular cameras support.
 
-## Upgrade from v0.1.0 or v0.1.1
+## Upgrade from earlier versions
 
-Install v0.1.2 over the original APK without uninstalling or clearing storage. The application ID, signing certificate, database schema, encryption alias and saved run identifiers stay unchanged. Use **Resume remaining & failed tests** on the home screen to include new measurements as well as incomplete ones. The narrower results filter repeats only recorded failures, partial results and skips. Select a single test from the gear sheet. Review the original ZIP separately for evidence from before the update.
+Install v0.1.3 over the original APK without uninstalling or clearing storage. The application ID, signing certificate, database schema, encryption alias and saved run identifiers stay unchanged. Use **Resume remaining & failed tests** on the home screen to include new measurements as well as incomplete ones. The narrower results filter repeats only recorded failures, partial results and skips. Select a single test from the gear sheet. Review the original ZIP separately for evidence from before the update.
 
 The top badges show the hotspot address and validated cellular or Wi-Fi upstream independently. Offline steps advance automatically when the hotspot remains available without validated upstream. A manual override always records the observed networks and advances. Conflicting evidence keeps the result partial. No external connectivity probe runs during offline timings.
+
+### Session controls in v0.1.3
+
+- The test screen stays awake during the run and guided prompts. Pause or finish to return to normal screen timeout. Background work still uses a partial CPU wake lock. Manual locking remains available.
+- **Skip test** leaves the current numbered test at a safe boundary and skips its remaining scheduled steps for both cameras. In-flight network calls and restoration can take a few seconds. **Skip step** skips the current prompt's measurement only. Skipped checks can be retried.
+- **Add feedback** opens a note for the last guided measurement without holding up the run. Results lets you choose a measurement and edit feedback. The latest notes appear in summary.json under operator_feedback. Earlier edits remain in events.jsonl. Avoid private details.
+- The phone plays short cues at start, when input is required, and on completion. Use **Settings → Preview action chime** to check media volume and the current output route before testing.
+- **Settings → Two-way talk** defaults to Camera 1. Select Camera 2 or Both before starting or resuming. This scopes T09 tone and microphone checks only. The alarm has its own confirmation per camera. Existing historical events remain available.
 
 ### New measurements in v0.1.2
 
@@ -131,10 +139,10 @@ After a successful main build, publish the next unused semantic version from the
 ```bash
 git switch main
 git pull --ff-only
-git tag v0.1.3
-git push origin v0.1.3
+git tag v0.1.4
+git push origin v0.1.4
 ```
 
-Version tags must match `vMAJOR.MINOR.PATCH`. The maintenance `Release v0.1.2` commit on main bootstraps that single tag in the publishing job. Future tags trigger the same signing and publishing checks. The job publishes `MiCamTestBench-v<version>.apk` and `SHA256SUMS.txt`, downloads both again and compares the published bytes with the signed artifact.
+Version tags must match `vMAJOR.MINOR.PATCH`. The maintenance `Release v0.1.3` commit on main bootstraps that single tag in the publishing job. Future tags trigger the same signing and publishing checks. The job publishes `MiCamTestBench-v<version>.apk` and `SHA256SUMS.txt`, downloads both again and compares the published bytes with the signed artifact.
 
 `GITHUB_RUN_NUMBER` supplies `BuildConfig.VERSION_CODE`. Keep this workflow's run history continuous. A rerun retains the same code. `GITHUB_REPOSITORY` and `GITHUB_SHA` supply the repository and revision at build time. The app queries the public latest release without a PAT, presents the notes and checks the version code, asset size, published digest when present, package name, version and installed signer before opening Android's installer. Allow installs from this app only when prompted during an update.

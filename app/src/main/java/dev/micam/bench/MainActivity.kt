@@ -72,7 +72,38 @@ class MainActivity : Activity() {
     private var hasRun=false
     private var resume=false
     private var results=false
+    private lateinit var skipTest:Button
+    private lateinit var feedback:Button
+    private lateinit var talkChoice:Button
+    private val prefs by lazy { getSharedPreferences("bench_ui",0) }
+    private val targets=arrayOf("Both cameras","Camera 1","Camera 2")
     private var wasRunning=false
+    private fun feedbackDialog(id:String) {
+        val journal=Live.journal ?: return
+        val run=journal.run
+        val key="$id.feedback"
+        val saved=journal.snapshot()[key]?.let { JSONObject(it.payload).optString("note") }.orEmpty()
+        val body=column().apply { setPadding(36,20,36,12) }
+        body.label("Optional · Included in the report. Leave out sensitive details.",14,muted)
+        val input=body.field("What did you see or hear?",saved).apply {
+            setSingleLine(false)
+            minLines=3
+            maxLines=7
+            gravity=Gravity.TOP
+            filters=arrayOf(android.text.InputFilter.LengthFilter(1200))
+        }
+        AlertDialog.Builder(this).setTitle("Feedback · $id").setView(body)
+            .setNegativeButton("Cancel",null).setPositiveButton("Save note") { _,_ ->
+                val value=input.text.toString().trim()
+                work {
+                    synchronized(journal) {
+                        check(run==journal.run) { "Run changed while editing" }
+                        journal.record(key,"NOTE",obj("measurement" to id,"note" to value))
+                    }
+                    runOnUiThread { Toast.makeText(this,"Feedback saved",Toast.LENGTH_SHORT).show() }
+                }
+            }.show()
+    }
     private var available=false
     private var checked=false
     private fun View.show(value:Boolean) { visibility=if(value) View.VISIBLE else View.GONE }
@@ -213,7 +244,15 @@ class MainActivity : Activity() {
         manual=column()
         live.add(manual)
         skipWait=live.action("End wait") { Live.endWait=true }
-        stop=live.action("Pause after current operation") { Live.stop=true; Live.message="Pausing safely…" }
+        val actions=row()
+        skipTest=actions.action("Skip test") { Live.skipTest(skipTest.tag as? String ?: "") }
+        stop=actions.action("Pause") { Live.stop=true; Live.message="Pausing safely…" }
+        actions.removeAllViews()
+        actions.cell(skipTest)
+        actions.cell(stop)
+        live.add(actions,margin=10)
+        feedback=live.action("Add feedback") { feedbackDialog(feedback.tag as String) }
+        volumeControlStream=android.media.AudioManager.STREAM_MUSIC
         meters=live.label("",14,teal,true)
         controls=column().apply { gravity=Gravity.CENTER_HORIZONTAL }
         page.add(controls,margin=15)
@@ -265,6 +304,12 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this).setTitle("Flagged items · ${ledger.gaps.size}").setView(ScrollView(this).apply { addView(t) })
                 .setPositiveButton("Close",null).show()
         }
+        review.action("Add or edit test feedback") {
+            val rows=Live.journal?.snapshot().orEmpty()
+            val steps=Live.needs.filter { it.id in rows }
+            AlertDialog.Builder(this).setTitle("Choose a measurement")
+                .setItems(steps.map { "${it.id} · ${it.label}" }.toTypedArray()) { _,i -> feedbackDialog(steps[i].id) }.show()
+        }
         review.action("Export results as ZIP",true) { export(false) }
         review.action("Share report") { export(true) }
         review.action("Re-run Failed / Skipped Only") { begin("resume","failed") }
@@ -276,7 +321,18 @@ class MainActivity : Activity() {
             console.visibility=if (console.visibility==View.VISIBLE) View.GONE else View.VISIBLE
         }
         console=telemetry.label("",12,muted).apply { typeface=Typeface.MONOSPACE; visibility=View.GONE; setTextIsSelectable(true) }
-        tools=card("Release channel")
+        tools=card("Test controls & updates")
+        talkChoice=tools.action("Two-way talk") {
+            idle()
+            AlertDialog.Builder(this).setTitle("Two-way talk · T09")
+                .setSingleChoiceItems(targets,prefs.getInt("talk_camera",1)) { dialog,i ->
+                    prefs.edit().putInt("talk_camera",i).apply()
+                    dialog.dismiss()
+                }.show()
+        }
+        tools.label("Affects tone and live voice on the next run or resume. The separate alarm is still individually confirmed.",13,muted)
+        tools.action("Preview action chime") { Cues.action() }
+        tools.label("Chimes use media volume and the active audio output.",13,muted)
         tools.add(single)
         tools.label(BuildConfig.GITHUB_REPOSITORY,14,muted)
         update=tools.action("Check for updates") { idle(); checkUpdate() }
@@ -285,7 +341,8 @@ class MainActivity : Activity() {
         tools.label("Reports retain camera IDs, build details and local IPs. Review them before sharing.",13,muted)
         work {
             Live.journal=Journal.open(this)
-            Live.needs=requirements(SettingsData.read(vault).checkpoints)
+            if(!Live.running.get()) Live.needs=activeNeeds(SettingsData.read(vault).checkpoints,
+                vault.get("run_config")?.optInt("talk_camera",0) ?: 1)
             showCameras()
         }
     }
@@ -335,6 +392,18 @@ class MainActivity : Activity() {
     private fun refresh() {
         if (isFinishing||isDestroyed) return
         val running=Live.running.get()
+        if(running) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val test=Live.stepId.take(3)
+        skipTest.tag=test
+        skipTest.isEnabled=test.length==3 && test !in Live.skippedTests
+        skipTest.text=if(test in Live.skippedTests) "Skipping $test…" else "Skip test $test"
+        val previous=Live.feedbackKey
+        feedback.show(previous.isNotEmpty())
+        feedback.tag=previous
+        feedback.text="Add feedback · $previous"
+        talkChoice.text="Two-way talk · ${targets[prefs.getInt("talk_camera",1)]}"
+        talkChoice.isEnabled=!running
         if (running!=wasRunning) {
             wasRunning=running
             results=!running && Live.message.startsWith("Run finished")
@@ -427,6 +496,7 @@ class MainActivity : Activity() {
                 val small=row()
                 (if(Live.voice!=null) listOf("End call") else q.answers).forEachIndexed { i,choice ->
                     val b=manual.action(choice,i==0 && Live.voice==null) { Live.answers.offer(q.id to choice) }
+                    if(choice=="Skip") b.text="Skip step"
                     if(choice in listOf("Retry","Skip")) { manual.removeView(b);small.cell(b) }
                 }
                 manual.add(small,margin=8)
@@ -496,7 +566,7 @@ class MainActivity : Activity() {
         handler.postDelayed({ refresh() },600)
     }
     override fun onResume() { super.onResume(); Live.voice?.listen(); handler.removeCallbacksAndMessages(null); refresh() }
-    override fun onPause() { Live.voice?.stop(); handler.removeCallbacksAndMessages(null); super.onPause() }
+    override fun onPause() { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); Live.voice?.stop(); handler.removeCallbacksAndMessages(null); super.onPause() }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun login() {
