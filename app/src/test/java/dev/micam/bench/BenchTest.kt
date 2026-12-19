@@ -25,12 +25,12 @@ class BenchTest {
 
     @Test fun partialCameraDoesNotResolveWholeTest() {
         val rows = needs.associate { it.id to Event(1,"fixture",1,it.id,"PASS","{}") }.toMutableMap()
-        assertEquals(5,Ledger(needs,rows).gaps.size)
+        assertEquals(7,Ledger(needs,rows).gaps.size)
         val k="T07.2.q4"
         rows[k]=Event(2,"fixture",1,k,"PARTIAL",obj("cause" to FW,"reason" to "No IDR").toString())
         rows.remove("T15.info")
         val report=Ledger(needs,rows)
-        assertEquals(7,report.gaps.size)
+        assertEquals(9,report.gaps.size)
         assertEquals("PARTIALLY_RESOLVED",report.results.getJSONObject("T07").getString("status"))
         assertTrue(report.markdown().contains("No IDR"))
     }

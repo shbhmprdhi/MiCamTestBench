@@ -264,6 +264,14 @@ func (s *Session) SendAudio(codec int, data []byte) error {
 	if len(data) == 0 || len(data) > 2048 || !(codec == 1027 || codec == 1032) {
 		return fmt.Errorf("unexpected speaker frame")
 	}
+	if codec == 1032 && opusDuration(data) != 20 {
+		return fmt.Errorf("expected one 20 ms Opus packet")
+	}
+	if codec == 1027 && len(data) != 160 && len(data) != 320 {
+		return fmt.Errorf("expected 20 ms of PCMA")
+	}
+	s.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	defer s.conn.SetWriteDeadline(time.Time{})
 	p := seal(data, s.key)
 	hdr := make([]byte, 32)
 	le.PutUint32(hdr, uint32(len(p)))

@@ -84,7 +84,11 @@ fun Runner.led(d: JSONObject): JSONObject {
     require(p.getBoolean("write") && p.getBoolean("read") && p.getString("format")=="bool")
     val before=read(d,p).getBoolean("value")
     v.put("rollback-${d.did}",obj("p" to p,"value" to before))
-    try { set(d,p,!before) } finally { restore(d) }
+    try { set(d,p,!before) } finally {
+        try { restore(d) } catch (e: Exception) {
+            error("Indicator restoration unconfirmed. Reconnect and resume to retry · ${e.message}")
+        }
+    }
     return obj("original" to before,"toggle_verified" to true,"restored_verified" to true)
 }
 

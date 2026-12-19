@@ -1,0 +1,123 @@
+# MiCamTestBench
+
+Personal Android test bench for two stock Xiaomi MJSXJ18CM cameras paired to Xiaomi Home in India. The target is an arm64 handset running Android 16 and hosting the cameras on its own 2.4 GHz hotspot. The minimum Android version is 13 (API 33).
+
+[Download the latest signed release](https://github.com/shbhmprdhi/MiCamTestBench/releases/latest) · [Build history](https://github.com/shbhmprdhi/MiCamTestBench/actions/workflows/build-release.yml) · [Test specification](docs/TESTBENCH_SPEC.md) · [Architecture reference](docs/Xiaomi%20MJSXJ18CM%20Local%20Camera%20Architecture.md)
+
+A green build verifies software, packaging and signing. Only an on-device report can establish which firmware, transport, 2K subtype, speaker codec or offline behavior these particular cameras support.
+
+## Run on the phone
+
+1. Install the APK from Releases. Compare its SHA-256 with the entry in `SHA256SUMS.txt`. Leave both cameras powered, paired and connected to the phone hotspot. Start with mobile internet available.
+2. Grant notifications and Nearby devices in **Prepare the phone**. Check the system battery exemption and any PixelOS background restriction. The foreground service starts from the visible activity and runs as `connectedDevice` with a progress notification and partial wake lock. It never needs root, phone camera access or microphone access.
+3. Choose **Sign in with Xiaomi**. Enter the account credentials and complete verification on Xiaomi's page. The app exchanges the resulting cookies for a session. If the page or challenge cannot complete in WebView, use **Paste or import JSON**. Choose the two matching cameras. Identifiers appear with the last digits visible.
+4. Keep the lenses unobstructed. T05 briefly changes the indicator light, T09 plays a low-amplitude 1 kHz tone from the camera, and T10 and T15 move the motors. Paired nudges may not return to the original angle. Use **Timing and RDT options** before starting a new session. The options are frozen for that run.
+5. Tap **Start Tests & Benchmarks**. Follow the prompts to force-stop Xiaomi Home, assess speaker quality, change mobile data and power-cycle camera 1. Keep the hotspot on. T14 needs internet again for a fresh ticket after T13. Restore internet for T16. The app can detect phone network changes, but it cannot switch mobile data or force-stop Xiaomi Home.
+6. **Pause** requests a safe stop. After a process kill, open the app, reselect the same cameras if necessary and tap **Resume failed or remaining tests**. Completed measurements remain in the report. An interrupted measurement repeats from its safe boundary. Live sockets cannot survive process death. Ticket timing restarts with a fresh online session for pending checkpoints. **Re-run one test** also repeats its completed steps. Repeat dependent tests when changing cameras, firmware or network conditions.
+7. Review **Evidence**, expand telemetry and save or share the ZIP. Export before starting a new run. The UI shows the latest run only. No report is uploaded automatically.
+
+The default dual decode is five minutes, warm offline soak is fifteen minutes, recycle wait is 65 seconds, and offline reconnect attempts are scheduled 10, 70, 300 and 1800 seconds after closing the online session. Early soak termination is recorded. A cooldown override can affect later results. A failed offline reconnect by itself does not establish ticket expiry.
+
+### Private import format
+
+Use a JSON object with a `session`, a `devices` array, or both. A single device, array or top-level session is also accepted. Use only credentials for your own cameras. The following values are illustrative.
+
+```json
+{
+  "session": {
+    "userId": "<account id>",
+    "passToken": "<login cookie>",
+    "serviceToken": "<xiaomiio session>",
+    "ssecurity": "<base64 session secret>"
+  },
+  "devices": [
+    {
+      "did": "123456789",
+      "token": "<32 hexadecimal characters>",
+      "model": "chuangmi.camera.029b06",
+      "mac": "<optional>",
+      "localip": "<optional last address>"
+    }
+  ]
+}
+```
+
+A user ID plus pass token can obtain service credentials. A user ID plus service token and ssecurity can be used directly. On HTTP 401/421, refresh the account or import a new session. Device-only imports enable local discovery and token-based controls. Cloud identity and new streaming tickets still need authorized online access. The app never substitutes an assumed property number for a missing model specification.
+
+## What gets measured
+
+| Tests | Evidence |
+| --- | --- |
+| T01–T02 | Host capabilities, SoftAP route, HEVC decoder limits, noise suppression and echo cancellation, session handoff |
+| T03–T05 | i2 identity, MIoT property map, ticket shape, unicast vs broadcast discovery, miIO.info, property reads and LED toggle/readback/restore |
+| T06–T09 | UDP/TCP peer and timing, HEVC subtype 0–5 SPS, profile, level, GOP, FPS, bitrate, TTFF, observed audio vs 0x10B, PCMA 8/16 kHz and 20 ms Opus speaker trials |
+| T10–T12 | Paired MISS and miIO nudges, image-based timing and relative shift, simultaneous hardware decode, application packet counters, graceful vs abrupt reconnect and competing sessions |
+| T13–T15 | Warm continuity, local cached-ticket attempts, offline boot, local controls and rediscovery |
+| T16 | Device information and a bounded, serialized channel-1 RDT read experiment |
+
+The motion estimator uses grayscale samples at 24-pixel spacing on confirmed 2K frames. Moving subjects, low contrast, missing decoder output or a large shift can invalidate it. Decode latency measures queue-to-output on the phone. Sequence gaps and reorder counters are application observations. The phone cannot independently measure camera-side radio loss, cloud reachability or watchdog causes.
+
+The experimental RDT query defaults to command 6 with no body. An optional input such as `{"command":11,"body":{}}` can test a read filter. Requests are limited to 1024 plaintext bytes including framing. Each encrypted response chunk is decoded independently, with a 2048-byte plaintext limit. Only response metadata is retained. This uses a [published C100 framing hypothesis](https://lazyharu.com/en/xiaomi-c100-protocol/) that requires validation on 029b06. Exact calendar, thumbnail, seek and playback schemas remain flagged.
+
+## Data handling and reports
+
+Session data, device tokens, private ticket material and pending LED restoration values are stored in Android Keystore-backed AES-GCM files. The LED probe records its restoration plan before sending a write. If restoration fails, reconnect the camera and resume. Verify the indicator manually if the phone or app data becomes unavailable.
+
+Room stores redacted checkpoint rows. The app syncs the matching JSONL record to disk after each event. On reopening it removes an incomplete final line and replays missing committed rows. A failed probe cannot turn a missing measurement into a pass. The log stores packet metadata, limited headers and structured replies. It does not save video frames, microphone recordings or SD recording bodies.
+
+`MiCamTestBench_Report_YYYYMMDD_HHMMSS.zip` contains exactly four entries.
+
+| File | Contents |
+| --- | --- |
+| `summary.json` | Evidence keyed by test and camera, status per requirement, `unresolved_gaps_and_limitations` and `main_project_readiness` |
+| `GAPS_AND_LIMITATIONS.md` | The same unresolved and partially resolved requirements grouped by cause, with evidence, design impact and follow-up |
+| `events.jsonl` | Timestamped event sequence, waits, transitions, replies, errors and stack information |
+| `device_env.json` | Device and build identity, interface addresses, codec capabilities and app revision |
+
+Every report includes five outstanding checks for the SD filesystem, exact RDT schema, client isolation, privileged SMBv1 hosting and physical board identification. **Review before sharing.** Hardware DIDs, peer IDs, local IPs, firmware, timestamps and diagnostics can identify a home network even after credential redaction. Never commit an import file, keystore or a raw camera capture.
+
+## Development
+
+| Module | Responsibility |
+| --- | --- |
+| `:core-protocol` | Local Go module, Android arm64 binding, Xiaomi i2 signing, X25519 tickets, miIO, CS2/MISS, RDT and in-memory media analytics |
+| `:core-network` | Android library for SoftAP enumeration, network observation and live CIDR selection |
+| `:app` | Kotlin UI, account and camera selection, service, probes, MediaCodec, encrypted state, Room journal, export and updates |
+
+The native dialers bind a local IPv4 address and reject off-subnet destinations. Unconnected discovery sockets learn the response port. Cloud and update HTTPS use the default internet route. No process-wide network binding or ARP access is used. The embedded CS2 code is adapted from [go2rtc v1.9.14](https://github.com/AlexxIT/go2rtc/tree/v1.9.14/pkg/xiaomi/miss/cs2) under [its MIT license](core-protocol/cs2/LICENSE). Changes cover the speaker payload copy (#2679), 256-slot queues and command drain (#2057), directed broadcast (#2854), ephemeral port handling (#2393 and #2424), bounded parsing and sequence-aware ACKs. No remote Go `internal` package is imported.
+
+Use Linux with Bash, Git, JDK 17.0.17+10, Go 1.25.5, Android command-line tools 11076708, Android SDK 36, Build Tools 35.0.0 and NDK 28.2.13676358. Set `ANDROID_HOME` and `JAVA_HOME`. Gradle 8.13 and its wrapper JAR are checksum-pinned. AGP 8.11.1, Kotlin/kapt 2.0.21, Room 2.7.2 and gomobile/gobind `v0.0.0-20250911085028-6912353760cf` are pinned in the project.
+
+```bash
+sdkmanager "platforms;android-36" "build-tools;35.0.0" "ndk;28.2.13676358"
+(cd core-protocol && go mod download all && go test -race ./... && go vet ./...)
+./gradlew :core-protocol:bindGo :app:testReleaseUnitTest :app:assembleDebug
+```
+
+The debug APK is in `app/build/outputs/apk/debug/`. Debug and release builds use different certificates. Use signed Actions artifacts for upgrade testing. A local `:app:assembleRelease` produces an unsigned APK for the isolated signing step.
+
+## Signing and releases
+
+Configure these four **Actions repository secrets**. Keep an offline backup of the original key. Do not regenerate it for subsequent versions.
+
+| Secret | Value |
+| --- | --- |
+| `KEYSTORE_BASE64` | Base64 of the original binary release keystore, e.g. output of `base64 -w 0 release.jks` on Linux |
+| `KEYSTORE_PASSWORD` | Keystore password |
+| `KEY_ALIAS` | Release key entry alias |
+| `KEY_PASSWORD` | Password for that private key |
+
+[The workflow](.github/workflows/build-release.yml) fetches the triggering commit, verifies its ID, caches Go and Gradle dependencies, runs tests and assembles for `arm64-v8a`. Only the signing step receives key material. It decodes into the runner's private temporary directory and removes the key on exit. The workflow verifies the signature, ZIP alignment, ABI, package ID, version and checksum. Ordinary pushes to `main` upload `signed-arm64-<run number>`. The publishing job alone requests `contents: write`.
+
+After a successful main build, publish the next unused semantic version from the reviewed commit.
+
+```bash
+git switch main
+git pull --ff-only
+git tag v0.1.1
+git push origin v0.1.1
+```
+
+Version tags must match `vMAJOR.MINOR.PATCH`. The initial `Release v0.1.0` commit on main bootstraps that single tag in the publishing job. Future tags trigger the same signing and publishing checks. The job publishes `MiCamTestBench-v<version>.apk` and `SHA256SUMS.txt`, downloads both again and compares the published bytes with the signed artifact.
+
+`GITHUB_RUN_NUMBER` supplies `BuildConfig.VERSION_CODE`. Keep this workflow's run history continuous. A rerun retains the same code. `GITHUB_REPOSITORY` and `GITHUB_SHA` supply the repository and revision at build time. The app queries the public latest release without a PAT, presents the notes and checks the version code, asset size, published digest when present, package name, version and installed signer before opening Android's installer. Allow installs from this app only when prompted during an update.

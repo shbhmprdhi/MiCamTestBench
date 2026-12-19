@@ -178,7 +178,9 @@ private fun Runner.ptz(n: Int, path: String): JSONObject {
             val position=reply?.optJSONObject("params") ?: reply
             if (position?.has("angle")!=true || !position.has("elevation")) coords=false
             pause(3400)
-            val motion=decoder?.displacement(op<=2)
+            val dimensions=session?.metrics()
+            val motion=if (dimensions?.optInt("width")==2304 && dimensions.optInt("height")==1296)
+                decoder?.displacement(op<=2) else null
             if (motion!=null) shifts+=abs(motion.getInt("signed_px"))
             if (motion!=null) motion.put("start_after_ack_ms",motion.getLong("start_ms")-result.optLong("rtt_us")/1000)
             val m=obj("operation" to op,"ack" to result,"motion" to motion)

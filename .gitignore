@@ -26,3 +26,8 @@ MiCamTestBench_Report_*.zip
 *.db*
 captures/
 .DS_Store
+devices.json
+*token*.json
+*session*.json
+*keystore*.properties
+local-secrets/

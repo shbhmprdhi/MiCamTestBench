@@ -13,7 +13,16 @@ fun Runner.sessionLimit(mode: String): JSONObject {
         if (mode=="second") {
             val begin=tick()
             val start=first.metrics()
-            val second=open(1)
+            val attempt = runCatching { open(1) }
+            if (attempt.isFailure) {
+                val error = attempt.exceptionOrNull()!!
+                if (error is Paused) throw error
+                val event = obj("concurrent" to false,"before" to start,"first_after" to first.metrics(),
+                    "attempt_ms" to tick()-begin,"stack" to error.stackTraceToString().take(2500))
+                return event.flag(FAIL,"Second login failed · ${error.message}. This alone cannot prove a one-client ceiling.",
+                    "Repeat after a clean close with two fresh tickets and compare direct peer addresses.")
+            }
+            val second=attempt.getOrThrow()
             try {
                 val joined=frames(second,q)
                 pause(10000)
@@ -125,13 +134,17 @@ private fun Runner.coldBoot() {
     if (ids.none { needed("T15.$it") }) return
     var acknowledged=false
     var deadline=0L
+    var declined=false
     for (id in ids) step("T15.$id") {
+        if (declined) throw Skipped()
         val d=camera(1)
         if (!acknowledged) {
+            declined=true
             if (!hot.offline()) goOffline()
             ask("Measure camera 1 after an offline boot.\n1. Confirm mobile data stays off and hotspot stays on.\n2. Unplug camera 1 (DID ${d.did.takeLast(4)}), wait 10 seconds, then reconnect power.\n3. Tap Done as power returns.")
             checkOffline()
             acknowledged=true
+            declined=false
             route.clear()
             deadline=tick()+180000
         }

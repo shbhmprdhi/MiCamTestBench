@@ -13,6 +13,8 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
+    outputs:
+      tag: ${{ steps.identity.outputs.tag }}
     steps:
       - name: Fetch and verify the triggering revision
         run: |
@@ -37,12 +39,22 @@ jobs:
           go-version: '1.25.5'
           cache-dependency-path: core-protocol/go.sum
       - name: Set build identity
+        id: identity
         run: |
           version="0.1.0-dev.$GITHUB_RUN_NUMBER"
+          tag=""
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-            version="${GITHUB_REF_NAME#v}"
+            tag="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main &&
+                  "$(git log -1 --format=%s)" == "Release v0.1.0" ]]; then
+            # Bootstrap the first release on this exact revision after signing succeeds.
+            tag=v0.1.0
           fi
+          if [[ -n "$tag" ]]; then
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            version="${tag#v}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "APP_VERSION=$version" >> "$GITHUB_ENV"
           echo "APK=MiCamTestBench-v$version.apk" >> "$GITHUB_ENV"
       - uses: android-actions/setup-android@v3
@@ -94,7 +106,7 @@ jobs:
             SHA256SUMS.txt
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: needs.build.outputs.tag != ''
     needs: build
     permissions:
       contents: write
@@ -105,12 +117,23 @@ jobs:
           name: signed-arm64-${{ github.run_number }}
       - name: Publish verified APK and checksums
         env:
+          TAG: ${{ needs.build.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           sha256sum -c SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "MiCamTestBench $GITHUB_REF_NAME" --generate-notes \
+          if [[ "$GITHUB_REF_TYPE" == branch ]]; then
+            test "$TAG" = v0.1.0
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" --method POST \
+              -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "MiCamTestBench $TAG" --generate-notes \
             --notes "Android versionCode=$GITHUB_RUN_NUMBER" \
-            "MiCamTestBench-$GITHUB_REF_NAME.apk" SHA256SUMS.txt
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets,url
+            "MiCamTestBench-$TAG.apk" SHA256SUMS.txt
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets,url
+          mkdir -p "$RUNNER_TEMP/release-check"
+          cd "$RUNNER_TEMP/release-check"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --pattern SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cmp "MiCamTestBench-$TAG.apk" "$GITHUB_WORKSPACE/MiCamTestBench-$TAG.apk"

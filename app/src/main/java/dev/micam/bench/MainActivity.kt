@@ -416,6 +416,18 @@ class MainActivity : Activity() {
         startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri(file),"application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
     }
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
+        if (requestCode==10) work {
+            val denied=perms.filter { checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED }
+            val j=Journal.open(this)
+            if (denied.isNotEmpty()) {
+                j.record("T01.permissions","FAILED",obj("cause" to OS,
+                    "missing" to "LAN and foreground progress permission readiness",
+                    "reason" to "Setup grants declined · ${denied.joinToString()}"))
+            } else if (j.snapshot().containsKey("T01.permissions")) j.record("T01.permissions","PASS")
+        }
+    }
     @Deprecated("Activity result callback")
     override fun onActivityResult(requestCode: Int,resultCode: Int,data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)

@@ -108,6 +108,16 @@ class Ledger(val needs: List<Need>, val rows: Map<String,Event>) {
         gap("EXT_PCB","T03",EXT,"T31x vs SSC3xx, SPI NOR, Wi-Fi IC, MJA1 presence and UART pads",
             "Network identifiers cannot prove board components.","Custom firmware feasibility",
             "Consult verified board documentation or obtain a qualified physical inspection if required.")
+        if (rows["T13.warm"]?.state=="PASS") {
+            gap("WARM_BOOT_CAUSE","T13",EXT,"Internal watchdog and reboot history",
+                "Local frame continuity and camera clocks detect interruptions but cannot establish internal reboot causes.",
+                "Offline watchdog mitigation","Compare the soak timeline with the camera boot and diagnostic log.","PARTIALLY_RESOLVED")
+        }
+        if (rows["T11.dual"]?.state=="PASS") {
+            gap("RADIO_LOSS","T11",OS,"Exact over-the-air packet loss before transport recovery",
+                "CS2 reports reorder, discard and sequence gaps. Retransmitted packets can conceal radio loss.",
+                "Adaptive buffering thresholds","Use application-level gap measurements or a controlled access point with radio counters.","PARTIALLY_RESOLVED")
+        }
         rows.filter { (k,e) -> needs.none { it.id==k } && e.state in setOf("FAILED","PARTIAL","SKIP","RUNNING","WAIT") }
             .forEach { (k,e) ->
                 val data = JSONObject(e.payload)
