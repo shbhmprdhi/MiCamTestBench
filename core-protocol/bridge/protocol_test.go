@@ -64,3 +64,23 @@ func FuzzSPS(f *testing.F) {
 	f.Add([]byte{0x42, 1})
 	f.Fuzz(func(t *testing.T, p []byte) { sps(p) })
 }
+
+// SPS from a local x265 color frame, 2304x1296 at 20 fps.
+func TestFullResolutionSPS(t *testing.T) {
+	p, _ := hex.DecodeString("420101016000000300900000030000030096a0012020051165959a4932bc05a0200000030020000003028100")
+	w, h, profile, level := sps(p)
+	if w != 2304 || h != 1296 || profile != 1 || level != 150 {
+		t.Fatal(w, h, profile, level)
+	}
+}
+
+func TestPunch(t *testing.T) {
+	pkt := make([]byte, 24)
+	copy(pkt, []byte{0xf1, 0x41, 0, 20})
+	copy(pkt[4:], "XMCNAG")
+	be.PutUint32(pkt[12:], 123456)
+	copy(pkt[16:], "KXEMZ")
+	if punchID(pkt) != "XMCNAG-123456-KXEMZ" || punchID(pkt[:23]) != "" {
+		t.Fatal("punch identity")
+	}
+}

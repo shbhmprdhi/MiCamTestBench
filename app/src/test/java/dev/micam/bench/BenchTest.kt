@@ -55,4 +55,26 @@ class BenchTest {
             assertTrue(frames.all { it.size==n && it.toSet().size>=4 })
         }
     }
+
+    @Test fun exportedArchiveHasMatchingGapsAndRedactedTimeline() {
+        val dir=java.nio.file.Files.createTempDirectory("bench-report").toFile()
+        try {
+            val raw=obj("client_private" to "hidden-fixture-value","cause" to FAIL,"reason" to "Error hidden-fixture-value")
+            Redact.remember(raw)
+            val row=Event(1,"fixture",1,"T07.1.q1","FAILED",Redact.clean(raw).toString())
+            val events=java.io.File(dir,"events.jsonl")
+            events.writeText(row.json().toString()+"\n")
+            val archive=java.io.File(dir,"sample.zip")
+            writeArchive(archive,Ledger(needs,mapOf(row.key to row)),row.run,obj(),events)
+            java.util.zip.ZipFile(archive).use { z ->
+                val names=setOf("summary.json","GAPS_AND_LIMITATIONS.md","events.jsonl","device_env.json")
+                assertEquals(names,z.entries().asSequence().map { it.name }.toSet())
+                val contents=names.associateWith { z.getInputStream(z.getEntry(it)).bufferedReader().use { r -> r.readText() } }
+                assertFalse(contents.values.any { it.contains("hidden-fixture-value") })
+                val gaps=JSONObject(contents.getValue("summary.json")).getJSONArray("unresolved_gaps_and_limitations")
+                gaps.objects().forEach { assertTrue(contents.getValue("GAPS_AND_LIMITATIONS.md").contains(it.getString("gap_id"))) }
+                assertEquals(row.key,JSONObject(contents.getValue("events.jsonl")).getString("step"))
+            }
+        } finally { dir.deleteRecursively() }
+    }
 }

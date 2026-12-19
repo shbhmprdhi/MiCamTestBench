@@ -12,6 +12,7 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.security.KeyStore
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArraySet
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -41,6 +42,7 @@ class Vault(private val context: Context) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         cipher.updateAAD(name.toByteArray())
+        Redact.remember(value)
         val blob = cipher.iv + cipher.doFinal(value.toString().toByteArray())
         val dest = file(name)
         val stream = dest.startWrite()
@@ -54,7 +56,7 @@ class Vault(private val context: Context) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, b, 0, 12))
         cipher.updateAAD(name.toByteArray())
-        JSONObject(String(cipher.doFinal(b, 12, b.size - 12), Charsets.UTF_8))
+        JSONObject(String(cipher.doFinal(b, 12, b.size - 12), Charsets.UTF_8)).also(Redact::remember)
     }
     fun clear(name: String) = synchronized(lock) { file(name).delete() }
     companion object { private val lock = Any() }
@@ -62,19 +64,34 @@ class Vault(private val context: Context) {
 
 object Redact {
     private val sensitive = Regex("(?i)(.*token.*|.*secret.*|.*password.*|.*security.*|.*userid.*|uid|owner|email|.*phone.*|mobile|.*private.*|sign|signature|cookie|authorization|ssid|bssid|mac|.*account.*|name|nickname|address|location|latitude|longitude|ticket|accesskey|bindkey|.*password.*|didtoken|wifi.*key)")
+    private val known = CopyOnWriteArraySet<String>()
+    fun remember(value: Any) {
+        when (value) {
+            is JSONArray -> for (i in 0 until value.length()) remember(value.get(i))
+            is JSONObject -> value.keys().forEach {
+                val field=value.get(it)
+                if (field is JSONObject || field is JSONArray) remember(field)
+                else if (it.lowercase() in setOf("sign","passtoken","servicetoken","ssecurity","client_private","userid","token","email","phone","password") &&
+                    field.toString().length>=6) known.add(field.toString())
+            }
+        }
+    }
     private val personal = Regex("""(?i)[\w.+-]+@[\w.-]+\.\w+|(?<!\d)\+?\d(?:[ ()-]?\d){9,13}(?!\d)|(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])|(?:[0-9a-f]{2}:){5}[0-9a-f]{2}""")
     private val embedded = Regex("""(?i)(pass[_-]?token|ssecurity|service[_-]?token|user[_-]?id|client[_-]?private|signature|sign|token|password|cookie|email|phone)["'\s]*[:=]\s*["']?([^"'\s,};&]+)""")
     private fun mask(s: String) = "<REDACTED_${s.toByteArray().size}B>"
-    fun text(s: String): String = personal.replace(embedded.replace(s) {
+    fun text(s: String): String {
+        val safe = known.fold(s) { result, secret -> result.replace(secret,mask(secret)) }
+        return personal.replace(embedded.replace(safe) {
         it.groupValues[1] + "=" + mask(it.groupValues[2])
-    }) { mask(it.value) }
+        }) { mask(it.value) }
+    }
     fun clean(v: Any, key: String = ""): Any {
         val k = key.replace(Regex("[^A-Za-z0-9]"), "")
         if (sensitive.matches(k) && v != JSONObject.NULL) return mask(v.toString())
         return when (v) {
             is JSONArray -> JSONArray().apply { for (i in 0 until v.length()) put(clean(v.get(i))) }
             is JSONObject -> JSONObject().apply { v.keys().forEach { put(text(it), clean(v.get(it), it)) } }
-            is String -> if (key in setOf("did","header","rx","tx","p2p_id","commit_sha","rx_header","tx_header")
+            is String -> if (v !in known && key in setOf("did","header","rx","tx","p2p_id","commit_sha","rx_header","tx_header")
                 && v.matches(Regex("[A-Za-z0-9-]+"))) v else text(v)
             else -> v
         }

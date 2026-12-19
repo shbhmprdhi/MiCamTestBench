@@ -138,16 +138,20 @@ fun exportZip(c: Context, j: Journal, needs: List<Need>): File = synchronized(j)
     val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
     val out = File(c.cacheDir,"reports/MiCamTestBench_Report_$stamp.zip")
     out.parentFile!!.mkdirs()
+    writeArchive(out,ledger,j.run,env,j.log)
+    out
+}
+
+fun writeArchive(out: File, ledger: Ledger, run: String, env: JSONObject, log: File) {
     ZipOutputStream(out.outputStream().buffered()).use { zip ->
         fun entry(name: String, s: String) {
             zip.putNextEntry(ZipEntry(name)); zip.write(s.toByteArray()); zip.closeEntry()
         }
-        entry("summary.json",ledger.summary().put("run_id",j.run).toString(2))
+        entry("summary.json",ledger.summary().put("run_id",run).toString(2))
         entry("GAPS_AND_LIMITATIONS.md",ledger.markdown())
         entry("device_env.json",env.put("version",BuildConfig.VERSION_NAME).put("commit_sha",BuildConfig.COMMIT_SHA).toString(2))
         zip.putNextEntry(ZipEntry("events.jsonl"))
-        if (j.log.exists()) j.log.inputStream().use { it.copyTo(zip) }
+        if (log.exists()) log.inputStream().use { it.copyTo(zip) }
         zip.closeEntry()
     }
-    out
 }

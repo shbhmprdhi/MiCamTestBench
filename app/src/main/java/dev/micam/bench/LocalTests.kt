@@ -128,6 +128,7 @@ fun Runner.identityAndLan() {
         step("T03.$n.identity") {
             val d=camera(n)
             val online=cams.all().firstOrNull { it.did==d.did }
+            if (online!=null && refreshed.isSuccess) cameras[n-1]=online
             val source=online ?: d
             val fw=source.optString("fw_version").ifBlank { source.optJSONObject("extra")?.optString("fw_version").orEmpty() }
             val o=obj("did" to d.did,"mac" to source.optString("mac"),"model" to source.optString("model"),

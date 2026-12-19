@@ -147,6 +147,7 @@ private fun Runner.talk(n: Int): JSONObject {
 }
 
 fun Runner.nudge(d: JSONObject, op: Int): JSONObject {
+    checkMotor()
     val result=miio(d,"set_motor",obj("operation" to op))
     return result
 }
@@ -170,6 +171,7 @@ private fun Runner.ptz(n: Int, path: String): JSONObject {
         var coords=true
         for (op in 1..4) {
             ensure()
+            if (path=="miss") checkMotor()
             decoder?.arm()
             val result=if(path=="miss") control(session!!,0x112,obj("operation" to op).toString()) else nudge(d,op)
             val reply=result.optJSONObject("reply")
@@ -178,6 +180,7 @@ private fun Runner.ptz(n: Int, path: String): JSONObject {
             pause(3400)
             val motion=decoder?.displacement(op<=2)
             if (motion!=null) shifts+=abs(motion.getInt("signed_px"))
+            if (motion!=null) motion.put("start_after_ack_ms",motion.getLong("start_ms")-result.optLong("rtt_us")/1000)
             val m=obj("operation" to op,"ack" to result,"motion" to motion)
             trace(m);moves.put(m)
         }

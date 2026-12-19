@@ -122,7 +122,7 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
              val cfg: SettingsData, val changed: AtomicBoolean, val only: String,
              private val progress: (String)->Unit) {
     val v=cams.vault
-    val cameras=cams.chosen()
+    val cameras=cams.chosen().toMutableList()
     var key="T01.env"
     var readyAfter = v.get("cooldown")?.optLong("until") ?: 0L
     val route = mutableMapOf<String,Pair<String,String>>()
@@ -172,6 +172,7 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
             } finally { Live.question=null }
             j.record(key,"RUNNING",obj("answer" to reply))
             if (reply=="Skip") throw Skipped()
+            if (reply!="Retry") progress("$key · Measuring")
             if (reply!="Retry") return reply
         }
     }
@@ -198,6 +199,14 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
             j.record(key,"FAILED",problem(e))
             Live.line("$key  ${e.message}")
         }
+    }
+    private val nudges = ArrayDeque<Long>()
+    fun checkMotor() {
+        ensure()
+        while (nudges.isNotEmpty() && tick()-nudges.first()>60000) nudges.removeFirst()
+        if (nudges.size>=20) pause((60050L-(tick()-nudges.first())).coerceAtLeast(0))
+        nudges.addLast(tick())
+        while (nudges.size>20) nudges.removeFirst()
     }
     fun run() {
         j.record("run.error","PASS")

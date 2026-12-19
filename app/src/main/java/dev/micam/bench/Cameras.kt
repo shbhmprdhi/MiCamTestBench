@@ -14,7 +14,9 @@ class Cameras(val vault: Vault) {
     fun chosen() = all().filter { it.optBoolean("selected") }.take(2)
     fun select(list: List<JSONObject>) = vault.put("devices",obj("list" to JSONArray(list)))
     fun login(user: String, pass: String) {
-        vault.put("auth",JSONObject(Bridge.exchange(user,pass)))
+        val next=JSONObject(Bridge.exchange(user,pass))
+        if (vault.get("auth")?.optString("userId")!=user) select(emptyList())
+        vault.put("auth",next)
         refresh()
     }
     fun importData(text: String) {
