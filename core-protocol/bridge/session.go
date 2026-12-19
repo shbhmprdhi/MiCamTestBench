@@ -35,6 +35,7 @@ func unseal(b, k []byte) ([]byte, error) {
 }
 
 type Session struct {
+	probeReplies     []object
 	conn             *cs2.Conn
 	key              []byte
 	ctrl, rdt, mu    sync.Mutex
@@ -135,6 +136,14 @@ func (s *Session) commands() {
 		}
 		s.mu.Lock()
 		s.drained++
+		if s.probeReplies != nil && len(s.probeReplies) < 8 {
+			msg := object{"opcode": op, "bytes": len(b)}
+			raw := bytes.TrimRight(b, "\x00")
+			if len(raw) <= 2048 && json.Valid(raw) {
+				msg["json"] = json.RawMessage(bytes.Clone(raw))
+			}
+			s.probeReplies = append(s.probeReplies, msg)
+		}
 		if s.reply != nil && s.want == op {
 			select {
 			case s.reply <- response{op, b}:
@@ -278,10 +287,24 @@ func (s *Session) AudioPacket() []byte {
 		return nil
 	}
 }
+
+// ProbeStart records command traffic during an isolated video start. Some
+// firmware sends no application response even when CS2 acknowledges delivery.
+func (s *Session) ProbeStart(body string) error {
+	s.mu.Lock()
+	s.probeReplies = []object{}
+	s.media = media{start: time.Now()}
+	s.mu.Unlock()
+	_, e := s.Command(0x102, body, 0)
+	return e
+}
 func (s *Session) Stats() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o := s.media.snapshot(time.Now())
+	if s.probeReplies != nil {
+		o["commands_during_start"] = s.probeReplies
+	}
 	c := s.conn
 	o["peer"] = c.RemoteAddr().String()
 	o["local"] = c.LocalAddr().String()

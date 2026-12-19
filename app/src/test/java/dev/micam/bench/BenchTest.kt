@@ -84,4 +84,23 @@ class BenchTest {
         assertEquals(listOf(32,33,34,19),units.map { it.first })
         assertTrue(units.all { it.second.size==6 })
     }
+
+    @Test fun alawAndSiren() {
+        val samples=listOf(-32768,-1000,-1,0,1000,32767)
+        assertEquals(listOf(0x2a,0x7a,0x55,0xd5,0xfa,0xaa),samples.map { alaw(it).toInt() and 255 })
+        val frames=sirenFrames()
+        assertEquals(150,frames.size)
+        assertTrue(frames.all { it.size==160 })
+        assertEquals(0xd5,frames.first().first().toInt() and 255)
+        assertEquals(0xd5,frames.last().last().toInt() and 255)
+    }
+
+    @Test fun previousRunKeepsPriorPasses() {
+        val newKeys=needs.filter { it.id.endsWith(".voice") || it.id.endsWith(".siren") || it.id.endsWith(".resolutions") }
+        assertEquals(6,newKeys.size)
+        val previous=needs.minus(newKeys.toSet()).associate { it.id to Event(1,"old",1,it.id,"PASS","{}") }
+        val report=Ledger(needs,previous)
+        assertEquals(previous.size,report.resolved)
+        assertTrue(newKeys.all { n -> report.gaps.any { it.getString("gap_id")==n.id } })
+    }
 }

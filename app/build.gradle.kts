@@ -9,7 +9,7 @@ val repoSlug = providers.environmentVariable("GITHUB_REPOSITORY")
 require(repoSlug.matches(Regex("""[\w.-]+/[\w.-]+""")))
 val buildNumber = providers.environmentVariable("GITHUB_RUN_NUMBER").orElse("1").get().toInt()
 val revision = providers.environmentVariable("GITHUB_SHA").orElse("local").get()
-val releaseName = providers.environmentVariable("APP_VERSION").orElse("0.1.1-dev.$buildNumber").get()
+val releaseName = providers.environmentVariable("APP_VERSION").orElse("0.1.2-dev.$buildNumber").get()
 
 android {
     namespace = "dev.micam.bench"

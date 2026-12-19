@@ -142,14 +142,7 @@ private fun Runner.talk(n: Int): JSONObject {
             if (clean) break
         }
         val out=obj("detected" to codec,"trials" to trials,"clean" to clean,"full_duplex" to full)
-        val voice=Voice(s)
-        Live.voice=voice
-        val verdict=try {
-            ask("Verify voice with camera $n.\n1. Use headphones and tap Listen. Check camera sound.\n2. Record a five-second message. Listen at the camera.\n3. Confirm both directions. Audio stays in memory.",listOf("Both directions clear","Audio failed"))
-        } finally { Live.voice=null; voice.close() }
-        val verified=voice.sent>0 && voice.played>0 && verdict=="Both directions clear" && voice.error.isBlank()
-        out.put("voice_verified",verified).put("played",voice.played).put("sent",voice.sent).put("voice_error",voice.error)
-        if (!clean || !full || !verified || codec=="unknown")
+        if (!clean || !full || codec=="unknown")
             out.flag(FW,"Incomplete duplex or codec confirmation","Inspect individual speaker attempts and repeat with a verified T08 format.")
         out
     }
@@ -224,15 +217,20 @@ fun Runner.pair(decode: Boolean, block: (List<Session>,List<Decode>)->JSONObject
         return block(streams,decoders)
     } finally {
         decoders.forEach { it.close() }
-        val failures=streams.mapNotNull { runCatching { close(it) }.exceptionOrNull() }
-        if(failures.isNotEmpty() && !Live.stop) throw failures.first()
+        streams.forEachIndexed { i,s ->
+            runCatching { close(s) }.onFailure { error ->
+                trace(obj("camera" to i+1,"teardown_warning" to error.message,"phase" to "after measurement"))
+            }
+        }
     }
 }
 
 fun Runner.soak(streams: List<Session>, decoders: List<Decode>, seconds: Int, offline: Boolean): JSONObject {
     val start=resources(c)
-    val deadline=tick()+seconds*1000L
+    val started=tick()
+    val deadline=started+seconds*1000L
     val initial=streams.map { it.metrics() }
+    val firstGap=LongArray(streams.size) { -1L }
     var worst=0L
     var interrupted=false
     var lostInternetCondition=false
@@ -246,20 +244,33 @@ fun Runner.soak(streams: List<Session>, decoders: List<Decode>, seconds: Int, of
             if (offline && !hot.offline()) lostInternetCondition=true
             val now=streams.map { it.metrics() }
             Live.meters=now.mapIndexed { i,m -> "Camera ${i+1}   %.1f fps   %.0f kbps   ${decoders.getOrNull(i)?.rendered ?: m.optInt("frames")} frames".format(m.optDouble("fps",0.0),m.optDouble("kbps",0.0)) }.joinToString("\n")
+            now.forEachIndexed { i,m ->
+                if(firstGap[i]<0 && (m.optLong("age_ms")>2000 || m.optInt("stalls")>initial[i].optInt("stalls")))
+                    firstGap[i]=(tick()-started-m.optLong("age_ms")).coerceAtLeast(0)
+            }
             worst=maxOf(worst,now.maxOf { it.optLong("age_ms") })
             Live.message="$key · ${(deadline-tick())/1000}s left · ${now.joinToString(" / ") { "%.1f fps".format(it.optDouble("fps",0.0)) }}"
             if (tick()>=next) {
                 trace(obj("samples" to JSONArray(now),"decode" to JSONArray(decoders.map { it.stats() }),"host" to resources(c)))
                 next=tick()+10000
             }
-            if (worst>15000) break
+            if (now.all { it.optLong("age_ms")>15000 }) break
         }
     } finally { Live.waitLabel="" }
     val end=resources(c)
     val diff=obj()
     start.keys().forEach { diff.put(it,end.getLong(it)-start.getLong(it)) }
     val final=streams.map { it.metrics() }
-    val out=obj("initial" to JSONArray(initial),"final" to JSONArray(final),"decode" to JSONArray(decoders.map { it.stats() }),
+    val elapsed=tick()-started
+    val survival=final.mapIndexed { i,m ->
+        val frames=m.optInt("frames")-initial[i].optInt("frames")
+        val endGap=m.optLong("age_ms")>2000
+        obj("camera" to i+1,"frames" to frames,"stalls" to (m.optInt("stalls")-initial[i].optInt("stalls") + if(endGap) 1 else 0),
+            "first_gap_ms" to firstGap[i].takeIf { it>=0 },
+            "last_frame_ms" to if(frames>0) (elapsed-m.optLong("age_ms")).coerceAtLeast(0) else 0,
+            "terminal_stall" to (m.optLong("age_ms")>2000))
+    }
+    val out=obj("elapsed_ms" to elapsed,"survival" to JSONArray(survival),"initial" to JSONArray(initial),"final" to JSONArray(final),"decode" to JSONArray(decoders.map { it.stats() }),
         "resource_delta" to diff,"max_frame_age_ms" to worst,"internet_returned" to lostInternetCondition,"early_stop" to interrupted)
     val invalid=final.any { it.optInt("width")!=2304 || it.optInt("height")!=1296 || it.optString("error").isNotEmpty() || it.optInt("stalls")>0 }
     val decodeFailed=decoders.any { it.stats().let { s -> s.optInt("images")==0 || s.optString("error").isNotEmpty() } }
@@ -294,8 +305,13 @@ fun Runner.mediaTests() {
             obj("quality" to (found.firstOrNull { it!=0 } ?: found.first()),"all" to JSONArray(found))
         }
     }
+    for(n in 1..2) step("T07.$n.resolutions") { sweep(n) }
     for(n in 1..2) step("T08.$n.format") { audio(n) }
-    for(n in 1..2) step("T09.$n.talk") { camera(n); talk(n) }
+    for(n in 1..2) {
+        step("T09.$n.talk") { camera(n); talk(n) }
+        step("T09.$n.voice") { voiceCheck(n) }
+        step("T09.$n.siren") { sirenCheck(n) }
+    }
     for(n in 1..2) {
         step("T10.$n.idle") { motorMatrix(n,false) }
         step("T10.$n.miss") { ptz(n,"miss") }

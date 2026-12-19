@@ -104,13 +104,13 @@ class Decode(private val session: Session, private val motion: Boolean) : Closea
         lowLatency=fast
         codecName = info.name
         val format=MediaFormat.createVideoFormat(HEVC,2304,1296).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
             setByteBuffer("csd-0",java.nio.ByteBuffer.wrap(csd))
             if(fast) setInteger(MediaFormat.KEY_LOW_LATENCY,1)
         }
-        val reader=ImageReader.newInstance(2304,1296,ImageFormat.YUV_420_888,4)
-        val codec=try { MediaCodec.createByCodecName(info.name) } catch(e:Exception) {reader.close();throw e}
+        val codec=MediaCodec.createByCodecName(info.name)
         try {
-            codec.configure(format,reader.surface,null,0)
+            codec.configure(format,null,null,0)
             codec.start()
             var firstFrame:ByteArray?=keyframe
             val deadline=tick()+4500
@@ -133,28 +133,41 @@ class Decode(private val session: Session, private val motion: Boolean) : Closea
                     if (i < 0) break
                     totalUs += (System.nanoTime()/1000 - meta.presentationTimeUs).coerceAtLeast(0)
                     rendered++
-                    codec.releaseOutputBuffer(i,true)
-                    drain(reader)
+                    try {
+                        if(meta.size>0 && meta.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG==0)
+                            readLuma(codec,i,meta)
+                    } finally { codec.releaseOutputBuffer(i,false) }
                 }
-                drain(reader)
             }
         } finally {
             runCatching { codec.stop() }
             codec.release()
-            reader.close()
         }
     }
 
-    private fun drain(reader: ImageReader) {
-        reader.acquireLatestImage()?.use { image ->
+    private fun readLuma(codec: MediaCodec,index:Int,meta:MediaCodec.BufferInfo) {
+        fun sample(data:java.nio.ByteBuffer,offset:Int,stride:Int,pixel:Int,w:Int,h:Int) {
+            require(w>0 && h>0 && offset>=0 && offset+(h-1)*stride+(w-1)*pixel<data.limit())
+            if(motion) observe(IntArray(96*54) { i ->
+                data.get(offset+(i/96*h/54)*stride+(i%96*w/96)*pixel).toInt() and 255
+            })
             images++
-            if (!motion) return
-            val y = image.planes[0]
-            val data = y.buffer
-            val grid = IntArray(96*54) { i ->
-                data.get((i/96*image.height/54)*y.rowStride + (i%96*image.width/96)*y.pixelStride).toInt() and 255
+        }
+        val image=try { codec.getOutputImage(index) } catch (_:UnsupportedOperationException) { null }
+        if(image!=null) {
+            image.use {
+                val y=it.planes.first()
+                val crop=it.cropRect
+                sample(y.buffer,y.buffer.position()+crop.top*y.rowStride+crop.left*y.pixelStride,
+                    y.rowStride,y.pixelStride,crop.width(),crop.height())
             }
-            observe(grid)
+        } else {
+            val f=codec.getOutputFormat(index)
+            val w=f.getInteger(MediaFormat.KEY_WIDTH)
+            val h=f.getInteger(MediaFormat.KEY_HEIGHT)
+            val stride=f.getInteger(MediaFormat.KEY_STRIDE,w).coerceAtLeast(w)
+            val data=codec.getOutputBuffer(index) ?: error("No accessible Y plane")
+            sample(data,meta.offset,stride,1,w,h)
         }
     }
 
@@ -192,7 +205,7 @@ class Decode(private val session: Session, private val motion: Boolean) : Closea
         return obj("start_ms" to first-issued,"stop_ms" to moved-issued,
             "signed_px" to shift*24,"grid_spacing_px" to 24,"method" to "luma SAD, 350 ms settle")
     }
-    fun stats() = obj("attempts" to JSONArray(attempts.toList()),"hardware_codec" to codecName,"low_latency" to lowLatency,"queued" to queued,
+    fun stats() = obj("output_mode" to "ByteBuffer","attempts" to JSONArray(attempts.toList()),"hardware_codec" to codecName,"low_latency" to lowLatency,"queued" to queued,
         "output" to rendered,"images" to images,"dropped" to dropped,
         "mean_decode_us" to if(rendered>0) totalUs/rendered else null,"error" to failure)
     override fun close() { active=false; worker.join(1500) }

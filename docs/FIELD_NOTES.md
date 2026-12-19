@@ -13,3 +13,13 @@ The first two-unit run covered chuangmi.camera.029b06, firmware 5.1.6_0500 and M
 | Storage | Command 6 returned 56,000 and 78,472 bytes. Both lengths divide by eight. | Check the preview before assuming 7,000 and 9,809 records. IDs 1 and 11 are read hypotheses from another model. IDs 2–5 and 7–10 have no confirmed safe payload here. |
 
 Plugin inspection runs on the phone using the owner's i2 session. A positive text match is a lead for review. Confirm command IDs, parameter meanings, timestamps, seek and playback behavior separately before implementing a production client.
+
+## Second run · v0.1.1
+
+Both units answered 0x10C with hex 673731316100 (g711a followed by NUL) while live frames were Opus, ID 1032, 40 ms. PCMA8 test tones passed. The cumulative 1,400 packets in the first microphone test do not establish a packet rate or a cause for the reported noise.
+
+Neither tested set_motor payload produced a usable local acknowledgement in the reported trials. Prefer MISS 0x112 for this firmware. The evidence cannot rule out another local method.
+
+The offline reconnect succeeded at 10, 70 and 300 seconds. The 1,800-second attempt lost its offline precondition. Cold boot remains untested. The final T13 trace showed frame ages of 11,488 ms and 8,086 ms. The subsequent close error masked real stream interruptions. Compare uptime deltas and reconnect behavior in the next run.
+
+RDT 6 produced plausible eight-byte index entries with candidate start timestamps about one minute apart. The two candidate record counts were 7,218 and 10,021. RDT 1 confirmed an MP4 file-type signature and advertised lengths of 12,138,272 and 12,127,062 bytes. The probe intentionally read only the header. Full retrieval, integrity, seeking and playback remain open. Command 11 returned no body, and none of the six official plugin queries returned a download URL.

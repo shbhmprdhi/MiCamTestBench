@@ -382,24 +382,65 @@ class MainActivity : Activity() {
                 manual.label(q.text,16,ink,true)
                 Live.voice?.let { v ->
                     voiceLabel=manual.label("",14,teal,true)
-                    manual.action("Listen to camera") { v.listen() }
-                    manual.action("Record & send voice · 5 s") {
-                        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=0)
-                            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),40)
-                        else v.talk()
+                    v.listen()
+                    val mode=Switch(this).apply {
+                        text="Hold to talk     "
+                        isChecked=true
+                        setTextColor(ink)
+                        setPadding(8.px(),12.px(),8.px(),12.px())
                     }
-                    manual.action("Stop microphone and listening") { v.stop() }
+                    manual.add(mode)
+                    val mic=manual.action("Hold to talk",true) {}
+                    fun permitted():Boolean {
+                        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)==0) return true
+                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),40)
+                        return false
+                    }
+                    mode.setOnCheckedChangeListener { _,ptt ->
+                        v.recording=false
+                        mic.text=if(ptt) "Hold to talk" else "Unmute microphone"
+                    }
+                    mic.setOnTouchListener { view,event ->
+                        if(!mode.isChecked) false else {
+                            when(event.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> if(permitted()) {
+                                    view.parent.requestDisallowInterceptTouchEvent(true)
+                                    mic.text="Release to listen"
+                                    v.talk(true)
+                                }
+                                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> {
+                                    v.recording=false
+                                    mic.text="Hold to talk"
+                                    view.parent.requestDisallowInterceptTouchEvent(false)
+                                }
+                            }
+                            true
+                        }
+                    }
+                    mic.setOnClickListener {
+                        if(!mode.isChecked && permitted()) {
+                            if(v.recording) v.recording=false else v.talk(false)
+                            mic.text=if(v.recording) "Mute microphone" else "Unmute microphone"
+                        }
+                    }
                 }
                 val small=row()
-                q.answers.forEachIndexed { i,choice ->
-                    val b=manual.action(choice,i==0) { Live.answers.offer(q.id to choice) }
+                (if(Live.voice!=null) listOf("End call") else q.answers).forEachIndexed { i,choice ->
+                    val b=manual.action(choice,i==0 && Live.voice==null) { Live.answers.offer(q.id to choice) }
                     if(choice in listOf("Retry","Skip")) { manual.removeView(b);small.cell(b) }
                 }
                 manual.add(small,margin=8)
                 scroll.post { scroll.smoothScrollTo(0,0) }
             } else if (running) manual.add(pill("✓  No user action required",teal,Color.rgb(223,249,239)))
         }
-        Live.voice?.let { v -> voiceLabel?.text="${if(v.recording) "Recording" else "Mic off"} · Sent ${v.sent} · Played ${v.played}  ${v.error}" }
+        Live.voice?.let { v ->
+            voiceLabel?.text=v.error.ifBlank { when {
+                v.muted -> "Speaking · Phone speaker muted"
+                v.recording -> "Live two-way call"
+                v.played>0 -> "Listening · Microphone muted"
+                else -> "Connecting camera audio…"
+            } }
+        }
         val j=Live.journal
         if (j!=null) {
             val rows=j.snapshot()
@@ -454,7 +495,7 @@ class MainActivity : Activity() {
         }
         handler.postDelayed({ refresh() },600)
     }
-    override fun onResume() { super.onResume(); handler.removeCallbacksAndMessages(null); refresh() }
+    override fun onResume() { super.onResume(); Live.voice?.listen(); handler.removeCallbacksAndMessages(null); refresh() }
     override fun onPause() { Live.voice?.stop(); handler.removeCallbacksAndMessages(null); super.onPause() }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -584,7 +625,7 @@ class MainActivity : Activity() {
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode,permissions,grantResults)
-        if (requestCode==40 && grantResults.firstOrNull()==0) Live.voice?.talk()
+        if (requestCode==40 && grantResults.firstOrNull()==0) Toast.makeText(this,"Mic ready · Tap or hold to speak",Toast.LENGTH_SHORT).show()
         if (requestCode==10) work {
             val denied=perms.filter { checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED }
             val j=Journal.open(this)

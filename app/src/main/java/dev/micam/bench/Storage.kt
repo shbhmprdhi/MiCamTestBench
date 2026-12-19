@@ -152,7 +152,17 @@ class Journal private constructor(context: Context) {
         rows.filter { it.seq > written }.forEach { append(it) }
     }
     private fun index(e: Event) {
-        if (e.state !in setOf("TRACE","INFO")) last[e.key] = e
+        if (e.state in setOf("TRACE","INFO")) return
+        // Split v0.1.1 combined tone and microphone evidence without rewriting history.
+        if(e.key.endsWith(".talk") && e.state=="PARTIAL") {
+            val data=JSONObject(e.payload)
+            if(data.has("voice_verified") && data.optBoolean("clean") && data.optBoolean("full_duplex")) {
+                listOf("cause","reason","path").forEach { data.remove(it) }
+                last[e.key]=e.copy(state="PASS",payload=data.put("legacy_combined_trial",true).toString())
+                return
+            }
+        }
+        last[e.key]=e
     }
     @Synchronized fun fresh() {
         run = UUID.randomUUID().toString()

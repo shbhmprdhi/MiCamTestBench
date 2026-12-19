@@ -2,6 +2,11 @@ package dev.micam.bench
 
 import android.annotation.SuppressLint
 import android.media.*
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
+import android.media.audiofx.AudioEffect
+import android.os.SystemClock
+import java.util.concurrent.locks.LockSupport
 import bridge.Session
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -15,6 +20,13 @@ class Voice(private val s: Session) : AutoCloseable {
     @Volatile var sent=0
     @Volatile var error=""
     @Volatile private var closed=false
+    @Volatile var muted=false
+    @Volatile var aec=false
+    @Volatile var ns=false
+    @Volatile var livePackets=0
+    @Volatile var pttPackets=0
+    @Volatile var activeNs=0L
+    @Volatile var peak=0
     private var player: Thread?=null
     private var speaker: Thread?=null
     @Synchronized fun listen() {
@@ -51,7 +63,7 @@ class Voice(private val s: Session) : AutoCloseable {
                     }
                     val j=codec.dequeueOutputBuffer(info,15000)
                     if(j>=0) {
-                        if(out.write(codec.getOutputBuffer(j)!!,info.size,AudioTrack.WRITE_BLOCKING)>0) played++
+                        if(!muted && out.write(codec.getOutputBuffer(j)!!,info.size,AudioTrack.WRITE_BLOCKING)>0) played++
                         codec.releaseOutputBuffer(j,false)
                     }
                 }
@@ -60,36 +72,95 @@ class Voice(private val s: Session) : AutoCloseable {
         }
     }
     @SuppressLint("MissingPermission")
-    @Synchronized fun talk() {
+    @Synchronized fun talk(ptt:Boolean) {
         if(closed || speaker?.isAlive==true) return
+        muted=ptt
         recording=true
+        error=""
         speaker=thread {
             var mic:AudioRecord?=null
+            val effects=mutableListOf<AudioEffect>()
+            var started=0L
+            var requested=false
             try {
-                val input=AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,8000,AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,maxOf(6400,AudioRecord.getMinBufferSize(8000,16,2)))
+                val channel=AudioFormat.CHANNEL_IN_MONO
+                val encoding=AudioFormat.ENCODING_PCM_16BIT
+                val input=AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,8000,channel,
+                    encoding,maxOf(3200,AudioRecord.getMinBufferSize(8000,channel,encoding)))
                 mic=input
-                check((s.request(0x106).optJSONObject("reply")?.optInt("ret",0) ?: 0) == 0)
+                check(input.state==AudioRecord.STATE_INITIALIZED && input.sampleRate==8000 &&
+                    input.channelCount==1 && input.audioFormat==encoding) { "8 kHz mono PCM unavailable" }
+                fun attach(create:()->AudioEffect?):Boolean = runCatching {
+                    val effect=create() ?: return@runCatching false
+                    effects.add(effect)
+                    effect.enabled=true
+                    effect.enabled
+                }.getOrDefault(false)
+                aec=attach { AcousticEchoCanceler.create(input.audioSessionId) }
+                ns=attach { NoiseSuppressor.create(input.audioSessionId) }
+                if(!recording || closed) return@thread
+                requested=true
+                check((s.request(0x106).optJSONObject("reply")?.optInt("ret",0) ?: 0)==0)
                 if(!recording || closed) return@thread
                 input.startRecording()
-                val end=tick()+5000
+                started=SystemClock.elapsedRealtimeNanos()
+                var next=started+20_000_000L
                 val pcm=ShortArray(160)
-                while(recording && !closed && tick()<end) {
-                    val got=input.read(pcm,0,160)
-                    check(got==160) { "Microphone read $got" }
-                    if(recording && !closed) {
-                        s.sendAudio(1027,ByteArray(160) { alaw(pcm[it].toInt()) })
-                        sent++
+                while(recording && !closed) {
+                    var offset=0
+                    while(offset<160 && recording) {
+                        val count=input.read(pcm,offset,160-offset)
+                        check(count>0) { "Microphone read $count" }
+                        offset+=count
                     }
+                    while(recording && SystemClock.elapsedRealtimeNanos()<next)
+                        LockSupport.parkNanos(next-SystemClock.elapsedRealtimeNanos())
+                    if(!recording || closed) break
+                    val frame=ByteArray(160) {
+                        val value=pcm[it].toInt()
+                        peak=maxOf(peak,kotlin.math.abs(value))
+                        alaw(value)
+                    }
+                    val now=SystemClock.elapsedRealtimeNanos()
+                    s.sendAudio(1027,frame)
+                    next=maxOf(next+20_000_000L,now+19_000_000L)
+                    sent++
+                    if(ptt) pttPackets++ else livePackets++
                 }
             } catch(e:Exception) { error=e.message ?: "Microphone failed" }
             finally {
+                if(started!=0L) activeNs+=SystemClock.elapsedRealtimeNanos()-started
+                effects.forEach { runCatching { it.release() } }
                 mic?.release()
-                runCatching { s.request(0x108,"",0) }.onFailure { error="Speaker stop unconfirmed" }
+                if(requested) runCatching { s.request(0x108,"",0) }.onFailure { error="Speaker stop unconfirmed" }
                 recording=false
+                muted=false
             }
         }
     }
     fun stop() { recording=false; listening=false }
-    override fun close() { closed=true; stop(); player?.join(1200); speaker?.join(8000) }
+    override fun close() { closed=true; stop(); player?.join(1200); speaker?.join(10000) }
+}
+
+fun Runner.voiceCheck(n:Int)=withStream(n) { session ->
+    frames(session,quality(n))
+    ask("Voice call · Camera $n\nUse headphones for two-way audio. Hold-to-talk mutes the phone speaker while you speak. Audio is never saved.",listOf("Open call"))
+    val voice=Voice(session)
+    Live.voice=voice
+    try {
+        ask("Camera $n · Voice call",listOf("End call"))
+    } finally {
+        Live.voice=null
+        voice.close()
+    }
+    val data=obj("sent" to voice.sent,"played" to voice.played,"codec" to "PCMA8","frame_bytes" to 160,
+        "packets_per_second" to if(voice.activeNs>0) voice.sent*1e9/voice.activeNs else 0,
+        "aec" to voice.aec,"ns" to voice.ns,"pcm_peak" to voice.peak,"ptt_frames" to voice.pttPackets,
+        "live_frames" to voice.livePackets,"error" to voice.error)
+    trace(data)
+    val verdict=ask("Camera $n · Could you hear speech clearly on both ends?",listOf("Both clear","Noise or echo","One-way or silent"))
+    data.put("verdict",verdict)
+    if(verdict!="Both clear" || voice.sent<10 || voice.played==0 || voice.peak==0 || voice.error.isNotBlank())
+        data.flag(APP,"Voice not verified on both ends","Check microphone access, try headphones and compare hold-to-talk.")
+    data
 }

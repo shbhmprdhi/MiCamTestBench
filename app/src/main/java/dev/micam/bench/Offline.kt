@@ -189,14 +189,29 @@ fun Runner.offline() {
     step("T13.warm") {
         online()
         pair(false) { sessions,_ ->
+            fun uptime(d:JSONObject):Pair<Long,Long>? = try {
+                val value=miio(d,"miIO.info").getJSONObject("reply").getJSONObject("result").getLong("uptime")
+                tick() to value
+            } catch(e:Exception) { trace(problem(e)); null }
+            val before=cameras.map { uptime(it) }
             goOffline()
-            val starts=cameras.map { runCatching { search(it,"miio").getLong("stamp") }.getOrNull() }
             val result=soak(sessions,emptyList(),cfg.warm,true)
-            val ends=cameras.map { runCatching { search(it,"miio").getLong("stamp") }.getOrNull() }
-            result.put("miio_clock_start",JSONArray(starts)).put("miio_clock_end",JSONArray(ends))
-            if (starts.indices.any { starts[it]==null || ends[it]==null || ends[it]!! < starts[it]!! })
-                result.flag(FAIL,"Clock discontinuity or missing miIO reply. A reboot cannot be ruled out.","Compare boot logs and repeat the offline soak.")
-            else result.put("reboot_evidence","No clock regression. A warm stream and camera clock alone cannot prove a watchdog cause.")
+            trace(result)
+            val uptimeChecks=cameras.mapIndexed { i,d ->
+                val a=before[i]
+                val b=uptime(d)
+                val delta=if(a!=null && b!=null) b.second-a.second else null
+                val seconds=if(a!=null && b!=null) (b.first-a.first)/1000.0 else null
+                obj("camera" to i+1,"before_s" to a?.second,"after_s" to b?.second,"delta_s" to delta,
+                    "sample_interval_s" to seconds,"consistent" to
+                        (delta!=null && seconds!=null && delta>=0 && kotlin.math.abs(delta-seconds)<=4))
+            }
+            result.put("miio_uptime",JSONArray(uptimeChecks))
+            if(uptimeChecks.any { !it.getBoolean("consistent") }) {
+                result.flag(FAIL,"${result.optString("reason","")} Uptime missing or discontinuous. A reboot cannot be ruled out.",
+                    "Compare frame age, uptime and camera boot logs.")
+            } else result.put("reboot_evidence","Both uptime counters advanced consistently across the offline run.")
+            trace(result)
             result
         }
     }

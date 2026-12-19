@@ -6,13 +6,19 @@ Personal Android test bench for two stock Xiaomi MJSXJ18CM cameras paired to Xia
 
 A green build verifies software, packaging and signing. Only an on-device report can establish which firmware, transport, 2K subtype, speaker codec or offline behavior these particular cameras support.
 
-## Upgrade from v0.1.0
+## Upgrade from v0.1.0 or v0.1.1
 
-Install v0.1.1 over the original APK without uninstalling or clearing storage. The application ID, signing certificate, database schema, encryption alias and saved run identifiers stay unchanged. Use **Resume remaining & failed tests** on the home screen to include new measurements as well as incomplete ones. The narrower results filter repeats only recorded failures, partial results and skips. Select a single test from the gear sheet. Review the original ZIP separately for evidence from before the update.
+Install v0.1.2 over the original APK without uninstalling or clearing storage. The application ID, signing certificate, database schema, encryption alias and saved run identifiers stay unchanged. Use **Resume remaining & failed tests** on the home screen to include new measurements as well as incomplete ones. The narrower results filter repeats only recorded failures, partial results and skips. Select a single test from the gear sheet. Review the original ZIP separately for evidence from before the update.
 
 The top badges show the hotspot address and validated cellular or Wi-Fi upstream independently. Offline steps advance automatically when the hotspot remains available without validated upstream. A manual override always records the observed networks and advances. Conflicting evidence keeps the result partial. No external connectivity probe runs during offline timings.
 
-Use headphones for T09. Listen first, then select **Record & send voice** to request microphone access and send up to five seconds directly to the paired camera. Stop both paths explicitly or leave the activity. There is no audio file in the report. The microphone test uses the PCMA8 speaker path that produced a clean tone in the first run. Incoming Opus packet duration is independent of the talkback encoding.
+### New measurements in v0.1.2
+
+- **T07 resolutions.** Allow several minutes per camera. The sweep opens a fresh session for each subtype 6–10 and each alternative key at 0–5. It checkpoints stable samples individually. Compare the observed profile table with the saved baseline. A returned default profile alone does not prove the firmware recognizes a key. FPS and bitrate vary with lighting, movement and sample length.
+- **T09 voice.** Open the call to hear the camera. Grant microphone permission on first use, then press and hold to speak. Release to listen. For a live two-way conversation, use headphones, turn off Hold to talk and unmute. End the call to rate it. The app stores counters and effect status, never microphone recordings. A successful earlier duplex tone remains credited separately.
+- **T09 siren.** A separate confirmation starts a loud three-second sweep at maximum camera volume. Keep people and pets away. Skip when unsafe. The app checks the original volume and retains a recovery record until restoration is verified. If interrupted, reconnect and resume or verify the volume manually in Xiaomi Home.
+- **T10 and T11.** The hardware decoder uses byte-buffer output and samples the Y plane. Check image counts, decoder attempts and motion results on the target phone.
+- **T13.** The report contains per-camera frame deltas, last frame times, stalls, elapsed time and camera uptime comparisons. Stop acknowledgements are logged separately.
 
 [Engineering observations and open questions](docs/FIELD_NOTES.md)
 
@@ -125,10 +131,10 @@ After a successful main build, publish the next unused semantic version from the
 ```bash
 git switch main
 git pull --ff-only
-git tag v0.1.2
-git push origin v0.1.2
+git tag v0.1.3
+git push origin v0.1.3
 ```
 
-Version tags must match `vMAJOR.MINOR.PATCH`. The maintenance `Release v0.1.1` commit on main bootstraps that single tag in the publishing job. Future tags trigger the same signing and publishing checks. The job publishes `MiCamTestBench-v<version>.apk` and `SHA256SUMS.txt`, downloads both again and compares the published bytes with the signed artifact.
+Version tags must match `vMAJOR.MINOR.PATCH`. The maintenance `Release v0.1.2` commit on main bootstraps that single tag in the publishing job. Future tags trigger the same signing and publishing checks. The job publishes `MiCamTestBench-v<version>.apk` and `SHA256SUMS.txt`, downloads both again and compares the published bytes with the signed artifact.
 
 `GITHUB_RUN_NUMBER` supplies `BuildConfig.VERSION_CODE`. Keep this workflow's run history continuous. A rerun retains the same code. `GITHUB_REPOSITORY` and `GITHUB_SHA` supply the repository and revision at build time. The app queries the public latest release without a PAT, presents the notes and checks the version code, asset size, published digest when present, package name, version and installed signer before opening Android's installer. Allow installs from this app only when prompted during an update.

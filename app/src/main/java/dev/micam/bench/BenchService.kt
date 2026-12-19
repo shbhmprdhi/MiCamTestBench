@@ -137,8 +137,7 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
         val row=initial[id]
         return when(only) {
             "failed" -> row?.state in setOf("FAILED","PARTIAL","SKIP")
-            "" -> row?.state!="PASS" || (id.endsWith(".rdt") && !row.payload.contains("preview_hex")) ||
-                (id.endsWith(".talk") && !row.payload.contains("voice_verified"))
+            "" -> row?.state!="PASS" || (id.endsWith(".rdt") && !row.payload.contains("preview_hex"))
             else -> id.startsWith("$only.")
         }
     }
@@ -235,6 +234,11 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
             obj("confirmed" to true, "full_wait" to countdown(cfg.cool,"Allow the previous session to expire","Override wait"))
         }
         for ((idx,d) in cameras.withIndex()) {
+            if(v.get("volume-${d.did}")!=null) {
+                key="T09.${idx+1}.restore"
+                try { restoreVolume(d);j.record(key,"PASS") }
+                catch(e:Exception) { j.record(key,"FAILED",problem(e)); Live.line("Speaker volume restoration pending") }
+            }
             if (v.get("rollback-${d.did}") != null) {
                 key = "T05.${idx+1}.restore"
                 try { restore(d); j.record(key,"PASS") }
