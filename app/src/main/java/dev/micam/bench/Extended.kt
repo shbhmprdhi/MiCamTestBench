@@ -113,13 +113,18 @@ fun Runner.sweep(n:Int):JSONObject {
                     trace(session.metrics().put("start_error",e.message))
                     throw e
                 }
-                val end=tick()+6500
+                val started=tick()
+                val end=started+6500
                 var sample=session.metrics()
+                var stable=0
                 while(tick()<end && sample.optString("error").isEmpty()) {
-                    pause(300)
+                    pause(minOf(300L,end-tick()))
+                    val prior=sample
                     sample=session.metrics()
+                    stable=if(stableProfile(prior,sample)) stable+1 else 0
+                    if(tick()-started>=4500 && stable>=3) break
                 }
-                sample.put("request",body)
+                sample.put("request",body).put("window_ms",tick()-started)
             }
         } catch(e:Paused) {throw e} catch(e:Skipped) {throw e} catch(e:Exception) { problem(e).put("request",params) }
         val ok=m.optInt("width")>0 && m.optInt("height")>0 && m.optInt("frames")>1 &&

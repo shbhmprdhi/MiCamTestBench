@@ -8,13 +8,21 @@ A green build verifies software, packaging and signing. Only an on-device report
 
 ## Upgrade from earlier versions
 
-Install v0.1.5 over the original APK without uninstalling or clearing storage. The application ID, signing certificate, database schema, encryption alias and saved run identifiers stay unchanged. Use **Resume remaining & failed tests** on the home screen to include new measurements as well as incomplete ones. The narrower results filter repeats only recorded failures, partial results and skips. Select a single test from the gear sheet. Review the original ZIP separately for evidence from before the update.
+Install v0.1.6 over the original APK without uninstalling or clearing storage. The application ID, signing certificate, database schema, encryption alias and saved run identifiers stay unchanged. Use **Resume remaining & failed tests** on the home screen to include new measurements as well as incomplete ones. The narrower results filter repeats only recorded failures, partial results and skips. Select a single test from the gear sheet. Review the original ZIP separately for evidence from before the update.
 
 The top badges show the hotspot address and validated cellular or Wi-Fi upstream independently. Offline steps advance automatically when the hotspot remains available without validated upstream. A manual override always records the observed networks and advances. Conflicting evidence keeps the result partial. No external connectivity probe runs during offline timings.
 
-### Safe RDT review in v0.1.5
+### Timing and evidence in v0.1.6
 
-**Settings → RDT 1, 5, 6, 11 · Resume safe checks** runs only the fixed, allowlisted operations on the selected cameras. The full suite also includes these checks. No UI, saved setting or runner can send a custom RDT command or body. IDs 2–4 and 7–10 are disabled because their meanings and side effects remain unknown.
+T02 overlaps the recycle period with account and local discovery checks. T07 extended variants may finish after 4.5 seconds when a complete GOP, at least 60 frames and three consecutive stable intervals are present. FPS and bitrate tolerance are 3% and 5%. Other variants keep the 6.5 second window. Shorter windows can change averages. T11 dual decode, T13 warm soak and T14 ticket checkpoints retain their configured durations.
+
+New journal entries record the build and revision. Older measurements are marked legacy_unknown when the originating build is unavailable. Use the RDT shortcut on a saved run with the original selection. It defers pending LED and volume restoration until a normal resume. The new comparison needs one approved MP4 per camera and two thumbnail checks even if an earlier version passed. The source file is temporary.
+
+The local benchmark reports five extraction and compression trials, process CPU time and native heap change. Cache hits count in-run source reuse. RDT 5 timings cover two distinct timestamps. With small samples nearest-rank P95 is the observed maximum. The comparison uses mean absolute difference on a 32 × 18 luma grid. Values at or below 1 between historical samples flag possible duplicates. Values above 25 against the local frame flag possible mismatches. Lighting changes, static scenes and sync-frame timing can confound these heuristics. Operator confirmation remains necessary.
+
+### Safe RDT review in v0.1.6
+
+**Settings → RDT 1, 5, 6, 11 · Read-only checks** runs only the fixed, allowlisted operations on the selected cameras. The full suite also includes these checks. No UI, saved setting or runner can send a custom RDT command or body. IDs 2–4 and 7–10 are disabled because their meanings and side effects remain unknown.
 
 | ID | Operation |
 | --- | --- |
@@ -59,7 +67,7 @@ The clip and JPEG are kept only in private temporary cache and deleted when the 
 1. Install the APK from Releases. Compare its SHA-256 with the entry in `SHA256SUMS.txt`. Leave both cameras powered, paired and connected to the phone hotspot. Start with mobile internet available.
 2. Grant notifications and Nearby devices in **Prepare the phone**. Check the system battery exemption and any PixelOS background restriction. The foreground service starts from the visible activity and runs as `connectedDevice` with a progress notification and partial wake lock. Only the optional T09 voice check requests microphone access.
 3. Choose **Sign in with Xiaomi**. Enter the account credentials and complete verification on Xiaomi's page. The app exchanges the resulting cookies for a session. If the page or challenge cannot complete in WebView, use **Paste or import JSON**. Choose the two matching cameras. Identifiers appear with the last digits visible.
-4. Keep the lenses unobstructed. T05 briefly changes the indicator light, T09 plays a low-amplitude 1 kHz tone from the camera, and T10 and T15 move the motors. Paired nudges may not return to the original angle. Use **Timing and RDT options** before starting a new session. The options are frozen for that run.
+4. Keep the lenses unobstructed. T05 briefly changes the indicator light, T09 plays a low-amplitude 1 kHz tone from the camera, and T10 and T15 move the motors. Paired nudges may not return to the original angle. Use **Timing options** before starting a new session. The options are frozen for that run.
 5. Tap **Start Tests & Benchmarks**. Follow the prompts to force-stop Xiaomi Home, assess speaker quality, change mobile data and power-cycle camera 1. Keep the hotspot on. T14 needs internet again for a fresh ticket after T13. Restore internet for T16. The app can detect phone network changes, but it cannot switch mobile data or force-stop Xiaomi Home.
 6. **Pause** requests a safe stop. After a process kill, open the app, reselect the same cameras if necessary and tap **Resume failed or remaining tests**. Completed measurements remain in the report. An interrupted measurement repeats from its safe boundary. Live sockets cannot survive process death. Ticket timing restarts with a fresh online session for pending checkpoints. **Re-run one test** also repeats its completed steps. Repeat dependent tests when changing cameras, firmware or network conditions.
 7. Review **Evidence**, expand telemetry and save or share the ZIP. Export before starting a new run. The UI shows the latest run only. No report is uploaded automatically.
@@ -167,6 +175,6 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-Version tags must match `vMAJOR.MINOR.PATCH`. The maintenance `Release v0.1.5` commit on main bootstraps that single tag in the publishing job. Future tags trigger the same signing and publishing checks. The job publishes `MiCamTestBench-v<version>.apk` and `SHA256SUMS.txt`, downloads both again and compares the published bytes with the signed artifact.
+Version tags must match `vMAJOR.MINOR.PATCH`. The maintenance `Release v0.1.6` commit on main bootstraps that single tag in the publishing job. Future tags trigger the same signing and publishing checks. The job publishes `MiCamTestBench-v<version>.apk` and `SHA256SUMS.txt`, downloads both again and compares the published bytes with the signed artifact.
 
 `GITHUB_RUN_NUMBER` supplies `BuildConfig.VERSION_CODE`. Keep this workflow's run history continuous. A rerun retains the same code. `GITHUB_REPOSITORY` and `GITHUB_SHA` supply the repository and revision at build time. The app queries the public latest release without a PAT, presents the notes and checks the version code, asset size, published digest when present, package name, version and installed signer before opening Android's installer. Allow installs from this app only when prompted during an update.

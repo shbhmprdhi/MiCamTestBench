@@ -104,7 +104,9 @@ class Ledger(val needs: List<Need>, val rows: Map<String,Event>) {
                     else -> "UNRESOLVED"
                 }
                 detail.put(need.id, obj("requirement" to need.label,"status" to status,
-                    "state" to (row?.state ?: "PENDING"),"evidence" to data))
+                    "state" to (row?.state ?: "PENDING"),
+                    "measured_build" to (data.optJSONObject("_build") ?: if(row==null) "pending" else "legacy_unknown"),
+                    "evidence" to data))
                 if (status == "RESOLVED") { good++; resolved++; continue }
                 val reason = data.optString("reason",row?.state ?: "No observation recorded")
                 gap(need.id,id,data.optString("cause",SKIP),data.optString("missing",need.label),

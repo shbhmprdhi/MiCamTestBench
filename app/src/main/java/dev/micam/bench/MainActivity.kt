@@ -313,7 +313,7 @@ class MainActivity : Activity() {
         auth.action("Sign in with Xiaomi",true) { idle(); login() }
         auth.action("Refresh i2 cameras") { idle(); work { cameras.refresh(); showCameras() } }
         auth.action("Paste or import JSON") { idle(); importDialog() }
-        auth.action("Timing and RDT options") { idle(); options() }
+        auth.action("Timing options") { idle(); options() }
         review=card("Benchmark results")
         stats=row()
         review.add(stats,margin=12)
@@ -356,7 +356,7 @@ class MainActivity : Activity() {
         tools.label("Chimes use media volume and the active audio output.",13,muted)
         tools.add(single)
         tools.action("Local only · Recovery and cold boot") { idle();begin("resume","offline") }
-        tools.action("RDT 1, 5, 6, 11 · Resume safe checks") { idle();begin("resume","rdt") }
+        tools.action("RDT 1, 5, 6, 11 · Read-only checks") { idle();begin("resume","rdt") }
         tools.label(BuildConfig.GITHUB_REPOSITORY,14,muted)
         update=tools.action("Check for updates") { idle(); checkUpdate() }
         downloadBar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { visibility=View.GONE }

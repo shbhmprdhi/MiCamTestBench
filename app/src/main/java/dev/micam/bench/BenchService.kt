@@ -163,7 +163,11 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
         val rdtStep=Regex("""T16\.([12])\.(clip|rdt|read11|thumbnail_history|frame_fallback)""").matchEntire(id)
         if(rdtStep!=null) {
             val n=rdtStep.groupValues[1]
-            val fallback=initial["T16.$n.frame_fallback"]?.state
+            val fallbackRow=initial["T16.$n.frame_fallback"]
+            val fallback=fallbackRow?.state
+            val auditMissing=fallbackRow==null || !JSONObject(fallbackRow.payload).has("similarity_audit_v1")
+            if(only in listOf("", "rdt") && auditMissing &&
+                rdtStep.groupValues[2] in setOf("clip","thumbnail_history","frame_fallback")) return true
             val fallbackNeeded=when(only) {
                 "", "rdt" -> fallback!="PASS"
                 "failed" -> fallback in setOf("FAILED","PARTIAL","SKIP")
@@ -298,7 +302,16 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
         }
         step("T02.clear") {
             ask("Prevent a one-session conflict.\n1. Open Settings → Apps → Xiaomi Home.\n2. Tap Force stop and confirm.\n3. Return here with Hotspot on. Keep both lenses clear for paired movements. A short speaker tone will be announced.")
-            obj("confirmed" to true, "full_wait" to countdown(cfg.cool,"Allow the previous session to expire","Override wait"))
+            // Discovery and authentication can run while the prior stream expires.
+            readyAfter=maxOf(readyAfter,System.currentTimeMillis()+cfg.cool*1000L)
+            v.put("cooldown",obj("until" to readyAfter))
+            obj("confirmed" to true,"earliest_session_ms" to readyAfter)
+        }
+        if(only=="rdt") {
+            val pending=cameras.any { v.get("volume-${it.did}")!=null || v.get("rollback-${it.did}")!=null }
+            if(pending) ask("Pending LED or volume restoration will be deferred in read-only mode. Resume the normal suite to restore.",listOf("Continue read-only"))
+            extras()
+            return
         }
         for ((idx,d) in cameras.withIndex()) {
             if(v.get("volume-${d.did}")!=null) {
@@ -312,7 +325,7 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
                 catch (e: Exception) { j.record(key,"FAILED",problem(e)); Live.line("LED restoration pending for camera ${idx+1}") }
             }
         }
-        if(only=="rdt") { extras();return }
+
         if(only=="offline") {
             step("T13.recovery") { recoverLocal() }
             coldBoot()

@@ -302,7 +302,12 @@ fun Runner.extras() {
                 val r=JSONObject(session.probeRDT(cmd.toLong(),body))
                 trace(r)
                 if (r.getInt("status")!=0)
-                    r.flag(FW,"Read rejected or ftyp header absent","Confirm model-specific RDT framing in plugin evidence.")
+                    r.flag(FW,"RDT $cmd rejected the request (status ${r.optLong("status")})","Confirm model-specific RDT framing in plugin evidence.")
+                if(cmd==6 && r.optInt("status",-1)==0) {
+                    val times=r.sampleTimes()
+                    if(times.isEmpty()) r.flag(APP,"No usable historical pair","Check the index layout and clock.")
+                    else rdtReview.samples[n]=times
+                }
                 if(cmd==11) {
                     r.put("interpretation","Fixed empty-object event status query. Event semantics remain unverified.")
                     if(r.optInt("bytes")==0 && !r.has("cause")) r.flag(APP,"No event body returned",

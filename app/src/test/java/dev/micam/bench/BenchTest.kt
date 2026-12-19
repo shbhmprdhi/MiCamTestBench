@@ -143,4 +143,28 @@ class BenchTest {
         assertEquals(11L,report.getJSONArray("best_previous_evidence").getJSONObject(0).getLong("seq"))
         assertEquals(0,report.getJSONObject("main_project_readiness").getInt("resolved_requirements"))
     }
+
+    @Test fun sceneAndLatencyChecks() {
+        assertEquals(0.0,sceneDistance(intArrayOf(1,2),intArrayOf(1,2)),0.0)
+        assertEquals(50.0,sceneDistance(intArrayOf(0,100),intArrayOf(0,0)),0.0)
+        val l=latency(listOf(9L,1L,7L,3L,2L))
+        assertEquals(3.0,l.getDouble("median_ms"),0.0)
+        assertEquals(9L,l.getLong("p95_ms"))
+        assertEquals(3.5,latency(listOf(3L,4L)).getDouble("median_ms"),0.0)
+    }
+
+    @Test fun requireDistinctStarts() {
+        fun pair(second:Long)=obj("sample_start_ts" to JSONArray().put(100L).put(second)).sampleTimes()
+        assertTrue(pair(159L).isEmpty())
+        assertEquals(listOf(100L,160L),pair(160L))
+    }
+
+    @Test fun earlyFinishRequiresCleanGop() {
+        val a=obj("width" to 640,"height" to 360,"frames" to 65,"fps" to 16,"kbps" to 400)
+        val b=JSONObject(a.toString()).put("age_ms",50).put("frames",69)
+        assertFalse(stableProfile(a,b))
+        assertTrue(stableProfile(a,b.put("gop_frames",60)))
+        assertFalse(stableProfile(a,b.put("kbps",300)))
+        assertFalse(stableProfile(a,b.put("kbps",400).put("sequence_gaps",1)))
+    }
 }

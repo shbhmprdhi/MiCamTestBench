@@ -181,7 +181,9 @@ class Journal private constructor(context: Context) {
     }
     @Synchronized fun record(key: String, state: String, data: JSONObject = obj()) {
         val row = Event(run = run, stamp = System.currentTimeMillis(), key = key, state = state,
-            payload = Redact.clean(data).toString())
+            payload = (Redact.clean(data) as JSONObject).put("_build",obj(
+                "version" to BuildConfig.VERSION_NAME,"code" to BuildConfig.VERSION_CODE,
+                "commit_sha" to BuildConfig.COMMIT_SHA)).toString())
         val e = row.copy(seq = dao.add(row))
         index(e)
         append(e)
