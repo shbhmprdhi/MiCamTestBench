@@ -66,7 +66,7 @@ fun Runner.sessionLimit(mode: String): JSONObject {
     } finally { if (!closed) close(first) }
 }
 
-private fun Runner.online() {
+fun Runner.online() {
     if (!hot.online()) ask("A fresh cloud ticket is required.\n1. Keep the hotspot on.\n2. Restore mobile data and wait for internet validation.",detect={ hot.online() })
 }
 private fun Runner.goOffline() {
@@ -291,29 +291,28 @@ fun Runner.extras() {
                 out
             }
         }
-        step("T16.$n.matrix") { matrixTrial(n) }
-        step("T16.$n.thumbnail") { thumbnailTrial(n) }
-        step("T16.$n.clip") { clipTrial(n) }
-        for(cmd in listOf(6,11,1)) step(if(cmd==6) "T16.$n.rdt" else "T16.$n.read$cmd") {
+        for(cmd in listOf(6,11)) step(if(cmd==6) "T16.$n.rdt" else "T16.$n.read$cmd") {
             camera(n)
             online()
-            val custom=cfg.rdt.takeIf { it.isNotBlank() }?.let { JSONObject(it) }
             val body=when(cmd) {
-                1 -> {
-                    val data=JSONObject(j.snapshot()["T16.$n.rdt"]?.payload ?: "{}")
-                    check(data.optInt("status",-1)==0 && data.optLong("first_start_le")>0) { "Run T16 command 6 first to obtain a recording start" }
-                    data.getLong("first_start_le").toString()
-                }
-                11 -> if(custom?.optInt("command")==11) custom.optJSONObject("body")?.toString() ?: "{}" else "{}"
+                11 -> "{}"
                 else -> ""
             }
-            withStream(n) { s ->
-                val r=JSONObject(s.probeRDT(cmd.toLong(),body))
+            withStream(n) { session ->
+                val r=JSONObject(session.probeRDT(cmd.toLong(),body))
                 trace(r)
-                if (r.getInt("status")!=0 || (cmd==1 && !r.optBoolean("mp4")))
+                if (r.getInt("status")!=0)
                     r.flag(FW,"Read rejected or ftyp header absent","Confirm model-specific RDT framing in plugin evidence.")
+                if(cmd==11) {
+                    r.put("interpretation","Fixed empty-object event status query. Event semantics remain unverified.")
+                    if(r.optInt("bytes")==0 && !r.has("cause")) r.flag(APP,"No event body returned",
+                        "Compare a known historical event with the model-specific client schema.")
+                }
                 r
             }
         }
+        step("T16.$n.clip") { clipTrial(n) }
+        step("T16.$n.thumbnail_history") { thumbnailHistory(n) }
+        step("T16.$n.frame_fallback") { frameFallback(n) }
     }
 }

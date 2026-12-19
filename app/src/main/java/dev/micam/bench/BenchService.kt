@@ -14,14 +14,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 data class SettingsData(val cool: Int = 65, val dual: Int = 300, val warm: Int = 900,
-                        val checkpoints: List<Int> = listOf(10,70,300,1800), val rdt: String = "") {
+                        val checkpoints: List<Int> = listOf(10,70,300,1800)) {
     fun json() = obj("cool" to cool,"dual" to dual,"warm" to warm,
-        "times" to checkpoints.joinToString(","),"rdt" to rdt)
+        "times" to checkpoints.joinToString(","))
     companion object {
         fun read(v: Vault, current: Boolean = true): SettingsData {
             val a = (if (current) v.get("run_config") else null) ?: v.get("config") ?: return SettingsData()
             return SettingsData(a.getInt("cool"),a.getInt("dual"),a.getInt("warm"),
-                a.getString("times").split(',').map { it.toInt() },a.optString("rdt"))
+                a.getString("times").split(',').map { it.toInt() })
         }
     }
 }
@@ -32,6 +32,8 @@ object Live {
     @Volatile var previewCount=0
     val surfaces=java.util.concurrent.ConcurrentHashMap<Int,android.view.Surface>()
     @Volatile var thumbnail:android.graphics.Bitmap?=null
+    @Volatile var thumbnailStamp:Long=0
+    @Volatile var fallbackThumbnail:android.graphics.Bitmap?=null
     @Volatile var clip:java.io.File?=null
     @Volatile var feedbackKey=""
     @Volatile var talkCamera=1
@@ -150,6 +152,7 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
     var key="T01.env"
     var readyAfter = v.get("cooldown")?.optLong("until") ?: 0L
     val route = mutableMapOf<String,Pair<String,String>>()
+    val rdtReview=RdtReviewState(c.cacheDir)
     fun camera(n: Int) = cameras.getOrNull(n-1) ?: error("Camera $n has not been selected")
     var manualOffline=false
     var disputed=false
@@ -157,7 +160,20 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
     fun needed(id: String):Boolean {
         if(!inScope(id,Live.talkCamera)) return false
         val row=initial[id]
-        if(only=="rdt") return id.matches(Regex("""T16\.[12]\.(clip|rdt|read11|read1|thumbnail|matrix)"""))
+        val rdtStep=Regex("""T16\.([12])\.(clip|rdt|read11|thumbnail_history|frame_fallback)""").matchEntire(id)
+        if(rdtStep!=null) {
+            val n=rdtStep.groupValues[1]
+            val fallback=initial["T16.$n.frame_fallback"]?.state
+            val fallbackNeeded=when(only) {
+                "", "rdt" -> fallback!="PASS"
+                "failed" -> fallback in setOf("FAILED","PARTIAL","SKIP")
+                else -> false
+            }
+            // The prior release deleted temporary clips. Reacquire the single
+            // RDT 1 source only when the new local comparison needs it.
+            if(fallbackNeeded && rdtStep.groupValues[2] in setOf("clip","thumbnail_history")) return true
+        }
+        if(only=="rdt") return rdtStep!=null && row?.state!="PASS"
         if (only=="offline") return id.startsWith("T15.") || id=="T13.recovery"
         if (only.isEmpty() && id.endsWith(".rdt") && row!=null && !row.payload.contains("first_chunk_us")) return true
         if (only.isEmpty() && id.startsWith("T15.") && row?.state=="PASS" && !row.payload.contains("verified_reset")) return true
@@ -264,6 +280,15 @@ class Runner(val c: Context, val j: Journal, val cams: Cameras, val hot: Hotspot
         while (nudges.size>20) nudges.removeFirst()
     }
     fun run() {
+        try { runChecks() } finally {
+            Live.thumbnail=null
+            Live.fallbackThumbnail=null
+            Live.thumbnailStamp=0
+            Live.clip=null
+            rdtReview.close()
+        }
+    }
+    private fun runChecks() {
         j.record("run.error","PASS")
         step("T01.env") {
             val data=environment(hot)

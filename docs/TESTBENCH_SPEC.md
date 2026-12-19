@@ -45,7 +45,7 @@ Build **`MiCamTestBench.apk`**, a fresh, personal-use Android research and bench
 4. **Stage 4 — Offline Local `miIO` UDP `54321` Client:**
    * Implement a lightweight native `miIO` UDP `54321` client (32-byte header + MD5 key/IV derivation + AES-128-CBC encryption using the 32-char device `token`) so offline control runs completely without cloud or external tools.
    * Support `miIO.info`, `set_motor` (`{"operation": N}`), and MIoT `get_properties` / `set_properties`.
-5. **RDT Sub-Protocol (Optional / Exploratory Probe):**
+5. **RDT Sub-Protocol (Allowlisted Read Checks):**
    * Xiaomi SD metadata/thumbnails use RDT over CS2 (`sendRDTJSONCommandToDevice` / `sendRDTCommandToDevice`): max **1024-byte** outbound request, inbound payloads >**2048 bytes** split into 2048-byte chunks requiring reassembly, **strictly serialized** (one in-flight command at a time).
 
 ### 3.2 Android 16 (Unrooted) SoftAP Networking & Runtime Rules
@@ -116,7 +116,7 @@ Design all packet and media inspection **natively inside the app** (no laptop, A
 | **6. Offline Suite** | `T13_OfflineWarmSurvival` | Guided | Start both 2K local streams online → prompt user to **turn Mobile Data OFF (keep Hotspot ON)** → auto-detect internet loss → track stream continuity for 15 minutes (configurable, with early-stop option) to verify whether streams remain local and whether `miio_client` triggers any offline camera reboot. |
 | **6. Offline Suite** | `T14_OfflineTicketTTL` | Guided | Capture fresh `(client_private, client_public, device_public, sign, p2p_id)` while online → prompt user to turn **Mobile Data OFF** → close session → attempt pure-local CS2+MISS reconnect using cached ticket at **10 s, 70 s (post-recycle), 5 min, and 30 min** (configurable checkpoints) to measure offline ticket reuse TTL. |
 | **6. Offline Suite** | `T15_OfflineColdBoot` | Guided | With **Mobile Data OFF**, prompt user to power-cycle Camera 1 → poll for 3 minutes: (a) does camera rejoin SoftAP, (b) do local `miIO` UDP `54321` calls (`miIO.info`, `set_motor`, reversible `set_properties`) respond, (c) does UDP `32108` `msgLanSearch` respond, (d) does cached-ticket CS2 dial work or fail after cold boot? |
-| **7. Exploratory** | `T16_RdtAndExtras` | Auto / Interactive | Probe `0x110` (`cmdDevInfoReq`) full JSON, test basic RDT channel readiness / custom RDT JSON probe runner, and include any additional low-risk protocol probes Astra deems valuable (e.g., warm-session keep-alive idle timeout, hotspot reconnect recovery time). |
+| **7. Exploratory** | `T16_RdtAndExtras` | Auto / Interactive | Probe `0x110` (`cmdDevInfoReq`) full JSON, verify allowlisted RDT 1, 5, 6 and fixed 11 queries, compare historical thumbnails, and benchmark the local Android sync-frame fallback. Unmapped IDs and custom payloads are disabled (e.g., warm-session keep-alive idle timeout, hotspot reconnect recovery time). |
 
 ---
 

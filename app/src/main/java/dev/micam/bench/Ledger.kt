@@ -60,15 +60,14 @@ fun requirements(checks: List<Int>) = buildList {
         cam(10,"miio","miIO motor object, array and available MIoT actions while streaming")
         for (p in listOf("miss")) cam(10,p,"$p paired axis motion, coordinates, ACK, start/stop and asymmetry")
         cam(16,"device","Full 0x110 device response")
-        cam(16,"read1","RDT 1 recording header only")
         cam(16,"read11","RDT 11 event query status and length")
         cam(16,"rdt","Encrypted RDT channel readiness and response framing")
     }
     for(n in 1..2) {
         need("T10.$n.preset","Camera $n · coordinate feedback and bounded preset return")
-        need("T16.$n.matrix","Camera $n · RDT 2–4 and 7–10 empty request observations")
-        need("T16.$n.thumbnail","Camera $n · experimental RDT 5 thumbnail, timing and image validation")
         need("T16.$n.clip","Camera $n · complete recording, integrity and playback")
+        need("T16.$n.thumbnail_history","Camera $n · two historical RDT 5 JPEGs and operator comparison")
+        need("T16.$n.frame_fallback","Camera $n · local Android sync frame, JPEG size and comparison")
     }
     need("T11.single","Visible single-camera preview")
     need("T11.preview","Visible simultaneous camera preview")
@@ -121,7 +120,9 @@ class Ledger(val needs: List<Need>, val rows: Map<String,Event>) {
         gap("EXT_SD","T15",EXT,"Diagnosis log, kernel/board, MP4 vs 128 MiB BIN layout, clip codec and bitrate",
             "The camera owns the microSD filesystem.","Storage parser and recording budget",
             "Power down, mount the card read-only via PC or OTG, inspect /log/diagnosis.txt and /MIJIA_RECORD_VIDEO/YYYYMMDDHH/ and analyse a clip.")
-        gap("RDT_IDS","T16",APP,"RDT 2–4, 7–10 and additional model-specific operations","Empty-body replies cannot establish operation semantics or safety.","Safe SD access","Inspect plugin call sites before enabling further requests.")
+        gap("RDT_IDS","T16",APP,"RDT 2–4, 7–10 and additional model-specific operations",
+            "Disabled. Empty requests cannot establish semantics or safety.","Safe SD access",
+            "Use static firmware or official-client evidence before considering any future command.")
         gap("EXT_RDT","T16",APP,"Exact 029b06 calendar, thumbnail, seek and 1x/4x/16x JSON keys",
             "A channel response cannot establish the model-specific schema.","SD playback protocol",
             "Validate the matching MIoT plugin command definitions against your camera and a known recording.")
@@ -142,26 +143,26 @@ class Ledger(val needs: List<Need>, val rows: Map<String,Event>) {
                 "CS2 reports reorder, discard and sequence gaps. Retransmitted packets can conceal radio loss.",
                 "Adaptive buffering thresholds","Use application-level gap measurements or a controlled access point with radio counters.","PARTIALLY_RESOLVED")
         }
-        rows.filter { (k,e) -> !k.startsWith("best/") && !Regex("""T09\.[12]\.(talk|voice)""").matches(k) && needs.none { it.id==k } && e.state in setOf("FAILED","PARTIAL","SKIP","RUNNING","WAIT") }
+        rows.filter { (k,e) -> !k.startsWith("best/") && !Regex("""T16\.[12]\.(matrix|thumbnail|read1)""").matches(k) && !Regex("""T09\.[12]\.(talk|voice)""").matches(k) && needs.none { it.id==k } && e.state in setOf("FAILED","PARTIAL","SKIP","RUNNING","WAIT") }
             .forEach { (k,e) ->
                 val data = JSONObject(e.payload)
                 gap(k,k.take(3),data.optString("cause",SKIP),data.optString("missing",k),
                     data.optString("reason",e.state)+" · event ${e.seq}", "Run completeness","Resolve the recorded condition and resume the affected test.")
             }
     }
-    private fun coverage()=JSONArray((1..11).map { cmd ->
-        val key=mapOf(1 to "clip",5 to "thumbnail",6 to "rdt",11 to "read11")[cmd] ?: "matrix"
+    private fun coverage()=JSONArray(listOf(1,5,6,11).map { cmd ->
+        val key=mapOf(1 to "clip",5 to "thumbnail_history",6 to "rdt",11 to "read11").getValue(cmd)
         obj("command" to cmd,"operation" to key,
             "cameras" to JSONArray((1..2).map { n ->
                 val row=rows["T16.$n.$key"]
-                val data=row?.let { JSONObject(it.payload) }
-                val probe=if(key=="matrix") data?.optJSONArray("probes")?.objects()?.find { it.optInt("command")==cmd } else data
-                val outcome=if(key=="matrix" && probe==null && row?.state=="PASS") "NO_OBSERVATION" else row?.state ?: "PENDING"
-                obj("camera" to n,"state" to (probe?.optString("state")?.takeIf { it.isNotBlank() } ?: outcome),
-                    "evidence" to probe,"header_sample" to if(cmd==1) rows["T16.$n.read1"]?.let { JSONObject(it.payload) } else null)
+                obj("camera" to n,"state" to (row?.state ?: "PENDING"),
+                    "evidence" to row?.let { JSONObject(it.payload) },
+                    "header_sample" to if(cmd==1) rows["T16.$n.read1"]?.let { JSONObject(it.payload) } else null)
             }))
     })
     fun summary() = obj("tests" to results,"rdt_command_coverage" to coverage(),
+        "rdt_disabled_commands" to JSONArray(listOf(2,3,4,7,8,9,10)),
+        "legacy_rdt_evidence" to JSONArray(rows.filter { (k,_) -> Regex("""T16\.[12]\.(matrix|thumbnail|read1)""").matches(k) }.values.map { it.json() }),
         "best_previous_evidence" to JSONArray(rows.filter { it.key.startsWith("best/") && rows[it.value.key]?.seq!=it.value.seq }.values.map { it.json() }),
         "talkback_scope" to JSONArray(needs.filter { it.id.endsWith(".voice") }.map { it.id }),
         "operator_feedback" to JSONArray(rows.values.filter { it.state=="NOTE" }.map { it.json() }), "unresolved_gaps_and_limitations" to JSONArray(gaps),

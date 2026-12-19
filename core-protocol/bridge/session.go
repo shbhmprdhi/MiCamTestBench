@@ -342,25 +342,38 @@ func (s *Session) SendAudio(codec int, data []byte) error {
 	return s.conn.WritePacket(hdr, p)
 }
 
-// ProbeRDT limits exploratory traffic to recording list and event queries.
-// No recording content or event details leave the protocol layer.
+// ProbeRDT permits only the recording index and fixed event status query.
+// Media uses DownloadClip or Thumbnail. No arbitrary command or JSON body
+// is accepted, including from settings saved by older versions.
+func rdtProbeBody(command int, body string) ([]byte, error) {
+	switch command {
+	case 6:
+		if body != "" {
+			return nil, fmt.Errorf("index takes no body")
+		}
+		return nil, nil
+	case 11:
+		if body != "{}" {
+			return nil, fmt.Errorf("event query requires fixed empty object")
+		}
+		return []byte("{}"), nil
+	default:
+		return nil, fmt.Errorf("RDT command disabled")
+	}
+}
+
 func (s *Session) ProbeRDT(command int, body string) (string, error) {
+	payload, err := rdtProbeBody(command, body)
+	if err != nil {
+		return "", err
+	}
 	s.rdt.Lock()
 	defer s.rdt.Unlock()
-	if command == 1 {
-		var stamp uint32
-		if json.Unmarshal([]byte(body), &stamp) != nil || stamp == 0 {
-			return "", fmt.Errorf("record start required")
-		}
-		body = string(le.AppendUint32(nil, stamp))
-	} else if (command != 6 && command != 11) || len(body)+8 > 1024 || body != "" && !json.Valid([]byte(body)) {
-		return "", fmt.Errorf("RDT requires read query 6/11 and <=1016 bytes of JSON")
-	}
 	p := le.AppendUint32(nil, uint32(command))
-	p = le.AppendUint32(p, uint32(len(body)))
+	p = le.AppendUint32(p, uint32(len(payload)))
 	started := time.Now()
 	var first int64
-	if e := s.conn.WriteRDT(seal(append(p, body...), s.key)); e != nil {
+	if e := s.conn.WriteRDT(seal(append(p, payload...), s.key)); e != nil {
 		return "", e
 	}
 	deadline := time.After(6 * time.Second)
@@ -385,12 +398,6 @@ func (s *Session) ProbeRDT(command int, body string) (string, error) {
 			return "", fmt.Errorf("unmatched RDT command")
 		}
 		size := int(le.Uint32(result[4:]))
-		if command == 1 {
-			if len(result) < 20 && size > 0 {
-				continue
-			}
-			return encode(object{"first_chunk_us": first, "total_us": time.Since(started).Microseconds(), "command": 1, "status": le.Uint32(result[8:]), "bytes": size, "sampled": len(result) - 12, "mp4": bytes.Contains(result[12:], []byte("ftyp")), "partial_read": true}), nil
-		}
 		if size > 4<<20 || len(result) > size+12 {
 			return "", fmt.Errorf("inconsistent RDT size")
 		}
@@ -402,6 +409,7 @@ func (s *Session) ProbeRDT(command int, body string) (string, error) {
 				if size >= 8 && size%8 == 0 {
 					out["candidate_records"] = size / 8
 					out["first_start_le"] = le.Uint32(data)
+					out["sample_start_ts"] = recordingSamples(data, time.Now())
 				}
 				return encode(out), nil
 			}

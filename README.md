@@ -8,23 +8,28 @@ A green build verifies software, packaging and signing. Only an on-device report
 
 ## Upgrade from earlier versions
 
-Install v0.1.4 over the original APK without uninstalling or clearing storage. The application ID, signing certificate, database schema, encryption alias and saved run identifiers stay unchanged. Use **Resume remaining & failed tests** on the home screen to include new measurements as well as incomplete ones. The narrower results filter repeats only recorded failures, partial results and skips. Select a single test from the gear sheet. Review the original ZIP separately for evidence from before the update.
+Install v0.1.5 over the original APK without uninstalling or clearing storage. The application ID, signing certificate, database schema, encryption alias and saved run identifiers stay unchanged. Use **Resume remaining & failed tests** on the home screen to include new measurements as well as incomplete ones. The narrower results filter repeats only recorded failures, partial results and skips. Select a single test from the gear sheet. Review the original ZIP separately for evidence from before the update.
 
 The top badges show the hotspot address and validated cellular or Wi-Fi upstream independently. Offline steps advance automatically when the hotspot remains available without validated upstream. A manual override always records the observed networks and advances. Conflicting evidence keeps the result partial. No external connectivity probe runs during offline timings.
 
-### Validation and RDT in v0.1.4
+### Safe RDT review in v0.1.5
 
-**Settings → RDT 1–11** runs the SD checks independently on the selected cameras. The app requests confirmation before exploratory calls. Back up recordings before testing. Unmapped commands could change device state or erase data. Skip the unknown group if the risk is unacceptable.
+**Settings → RDT 1, 5, 6, 11 · Resume safe checks** runs only the fixed, allowlisted operations on the selected cameras. The full suite also includes these checks. No UI, saved setting or runner can send a custom RDT command or body. IDs 2–4 and 7–10 are disabled because their meanings and side effects remain unknown.
 
-| ID | Input and evidence |
+| ID | Operation |
 | --- | --- |
-| 1 | Recording start from command 6. Header sample and separate optional full transfer up to 64 MiB, file length, SHA-256 readback, track inspection, seek and playback review |
-| 5 | Experimental little-endian recording start. Up to 2 MiB, image bounds, decode timing, MIME and visual review |
-| 6 | Empty request, timeline length, first 512 bytes and candidate record count |
-| 11 | Empty JSON object or the configured event filter |
-| 2, 3, 4, 7, 8, 9, 10 | Unknown semantics. Opt in separately per camera to send one empty-body request per ID on separate TCP sessions. Six-second response timeout and 1 MiB capture ceiling. Only metadata and digests are logged. |
+| 1 | Download one selected historical MP4 after operator approval. Verify byte count and SHA-256 readback, inspect tracks, and review playback and seeking. |
+| 5 | Fetch two JPEGs for distinct older and recent index timestamps per camera. Validate JPEG boundaries, decode and require 640 × 360. Log size, first-chunk and total transfer time. |
+| 6 | Read the recording index. Eight-byte records and their timestamps are interpreted as candidates until the operator verifies them. |
+| 11 | Send only the fixed empty-object event-status query. Empty or rejected replies do not establish its semantics. |
 
-The summary includes rdt_command_coverage for IDs 1 through 11. First-chunk and total times are in microseconds where available. Timeouts cannot distinguish a missing argument from an unsupported ID. A successful reply alone cannot establish semantics. Media is never included in the ZIP. Downloaded recordings use private cache and are deleted after review. A hash comparison checks transfer-to-disk consistency, not authenticity.
+For each RDT 5 image, compare the displayed timestamp with the corresponding historical recording and choose **Matches historical clip**, **Stale or live frame**, **Corrupted** or **Cannot verify**. The recent clip is playable locally when available. For the older sample, compare against Xiaomi Home and force-stop it again before continuing to avoid a camera session conflict. Use **Cannot verify** if the exact recording cannot be checked. Missing samples and unconfirmed matches remain flagged.
+
+The local fallback uses the same RDT 1 MP4 and Android `MediaMetadataRetriever.getScaledFrameAtTime` with `OPTION_CLOSEST_SYNC` at time zero, requesting 640 × 360. It compresses a JPEG at quality 85 and logs extraction time, compression time, dimensions and temporary cache size. The RDT 5 image and local frame are shown together when available. A closest sync frame can differ from the camera thumbnail. No additional camera download or FFmpeg is used.
+
+The clip and JPEG are kept only in private temporary cache and deleted when the run ends. If the process is killed, the next run removes abandoned bench temporary files. Recordings and images are excluded from exported ZIPs. The clip requires at least 80 MiB of free cache space and is capped at 64 MiB. Resuming the new fallback may require one new, explicitly approved RDT 1 download because earlier releases deleted their temporary files.
+
+[Protocol inventory and camera settings](docs/PROTOCOL_INVENTORY.md)
 
 - T09 includes a local three-second PCM recording and replay, independent echo and noise controls, and 8/16 kHz A-law comparisons. Open Microphone tests & effects during a call. The recording stays in memory.
 - T10 checks bounded relative return to a sampled PTZ position. Native absolute commands are still unknown. T11 offers single and dual SurfaceView previews and reports codec failures and software fallback separately from hardware success.
@@ -100,7 +105,7 @@ A user ID plus pass token can obtain service credentials. A user ID plus service
 
 The motion estimator uses grayscale samples at 24-pixel spacing on confirmed 2K frames. Moving subjects, low contrast, missing decoder output or a large shift can invalidate it. Decode latency measures queue-to-output on the phone. Sequence gaps and reorder counters are application observations. The phone cannot independently measure camera-side radio loss, cloud reachability or watchdog causes.
 
-T16 tries command 6 for a recording list, command 1 for a bounded header sample using a candidate start timestamp, and command 11 for event metadata. An optional input such as `{"command":11,"body":{}}` can test a read filter. Requests are limited to 1024 plaintext bytes including framing. Each encrypted response chunk is decoded independently, with a 2048-byte plaintext limit. Command 6 retains a 512-byte preview, which can contain recording times. Other reads retain metadata only. This uses a [published C100 framing hypothesis](https://lazyharu.com/en/xiaomi-c100-protocol/) that requires validation on 029b06. Exact calendar, thumbnail, seek and playback schemas remain flagged.
+T16 tests the fixed RDT allowlist described above. Exact calendar, seek and variable-speed schemas remain unresolved. No arbitrary RDT payloads are accepted.
 
 ## Data handling and reports
 
@@ -158,10 +163,10 @@ After a successful main build, publish the next unused semantic version from the
 ```bash
 git switch main
 git pull --ff-only
-git tag v0.1.5
-git push origin v0.1.5
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```
 
-Version tags must match `vMAJOR.MINOR.PATCH`. The maintenance `Release v0.1.4` commit on main bootstraps that single tag in the publishing job. Future tags trigger the same signing and publishing checks. The job publishes `MiCamTestBench-v<version>.apk` and `SHA256SUMS.txt`, downloads both again and compares the published bytes with the signed artifact.
+Version tags must match `vMAJOR.MINOR.PATCH`. The maintenance `Release v0.1.5` commit on main bootstraps that single tag in the publishing job. Future tags trigger the same signing and publishing checks. The job publishes `MiCamTestBench-v<version>.apk` and `SHA256SUMS.txt`, downloads both again and compares the published bytes with the signed artifact.
 
 `GITHUB_RUN_NUMBER` supplies `BuildConfig.VERSION_CODE`. Keep this workflow's run history continuous. A rerun retains the same code. `GITHUB_REPOSITORY` and `GITHUB_SHA` supply the repository and revision at build time. The app queries the public latest release without a PAT, presents the notes and checks the version code, asset size, published digest when present, package name, version and installed signer before opening Android's installer. Allow installs from this app only when prompted during an update.

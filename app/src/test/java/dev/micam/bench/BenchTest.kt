@@ -123,12 +123,21 @@ class BenchTest {
         assertTrue(verifiedBoot(29000,22,33))
         assertFalse(verifiedBoot(10,-1,30))
     }
+    @Test fun jpegMarkersAreBounded() {
+        assertTrue(hasJpegBoundaries(byteArrayOf(0xff.toByte(),0xd8.toByte(),0xff.toByte(),0xd9.toByte())))
+        assertFalse(hasJpegBoundaries(byteArrayOf(0xff.toByte(),0xd8.toByte())))
+        assertFalse(hasJpegBoundaries(byteArrayOf(0xff.toByte(),0xd8.toByte(),0,0)))
+        assertFalse(hasJpegBoundaries(ByteArray(2*1024*1024+1)))
+    }
     @Test fun commandCoverageAndHistory() {
         val k="T16.1.matrix"
         val pass=Event(11,"sample",1,k,"PASS",obj("probes" to JSONArray().put(obj("command" to 2,"state" to "complete"))).toString())
         val current=Ledger(needs,mapOf(k to pass)).summary().getJSONArray("rdt_command_coverage")
-        assertEquals((1..11).toList(),current.objects().map { it.getInt("command") })
-        assertEquals("complete",current.getJSONObject(1).getJSONArray("cameras").getJSONObject(0).getString("state"))
+        assertEquals(listOf(1,5,6,11),current.objects().map { it.getInt("command") })
+        val legacy=Ledger(needs,mapOf(k to pass)).summary()
+        assertEquals(listOf(2,3,4,7,8,9,10),legacy.getJSONArray("rdt_disabled_commands").let { a -> (0 until a.length()).map { a.getInt(it) } })
+        assertEquals(k,legacy.getJSONArray("legacy_rdt_evidence").getJSONObject(0).getString("step"))
+        assertTrue(current.objects().all { it.getJSONArray("cameras").getJSONObject(0).getString("state")=="PENDING" })
         val latest=pass.copy(seq=15,state="SKIP",payload="{}")
         val report=Ledger(needs,mapOf(k to latest,"best/$k" to pass)).summary()
         assertEquals(11L,report.getJSONArray("best_previous_evidence").getJSONObject(0).getLong("seq"))

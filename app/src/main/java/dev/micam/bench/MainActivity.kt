@@ -356,7 +356,7 @@ class MainActivity : Activity() {
         tools.label("Chimes use media volume and the active audio output.",13,muted)
         tools.add(single)
         tools.action("Local only · Recovery and cold boot") { idle();begin("resume","offline") }
-        tools.action("RDT 1–11 · Review and test") { idle();begin("resume","rdt") }
+        tools.action("RDT 1, 5, 6, 11 · Resume safe checks") { idle();begin("resume","rdt") }
         tools.label(BuildConfig.GITHUB_REPOSITORY,14,muted)
         update=tools.action("Check for updates") { idle(); checkUpdate() }
         downloadBar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { visibility=View.GONE }
@@ -474,8 +474,24 @@ class MainActivity : Activity() {
             if (q!=null) {
                 manual.label("ACTION REQUIRED    ·    ${Live.stepId}",13,Color.rgb(154,81,0),true)
                 manual.label(q.text,16,ink,true)
-                Live.thumbnail?.let { image ->
-                    manual.add(ImageView(this).apply { setImageBitmap(image);adjustViewBounds=true },175.px())
+                val thumbnail=Live.thumbnail
+                val fallback=Live.fallbackThumbnail
+                if(thumbnail!=null || fallback!=null) {
+                    if(Live.thumbnailStamp>0) manual.label("Recording start · ${Live.thumbnailStamp}",13,muted,true)
+                    fun picture(title:String,image:android.graphics.Bitmap?):LinearLayout = column().apply {
+                        label(title,12,muted,true)
+                        if(image!=null) add(ImageView(this@MainActivity).apply {
+                            setImageBitmap(image);scaleType=ImageView.ScaleType.FIT_CENTER
+                            contentDescription=title
+                        },150.px())
+                        else label("Unavailable",13,muted)
+                    }
+                    if(fallback!=null) {
+                        val pair=row()
+                        pair.cell(picture("RDT 5",thumbnail))
+                        pair.cell(picture("Local sync frame",fallback))
+                        manual.add(pair)
+                    } else thumbnail?.let { manual.add(picture("RDT 5",it),190.px()) }
                 }
                 Live.clip?.let { file ->
                     val video=VideoView(this)
@@ -685,17 +701,15 @@ class MainActivity : Activity() {
         val dual=box.field("Dual decode (seconds)",current.dual.toString())
         val warm=box.field("Offline soak (seconds)",current.warm.toString())
         val ttl=box.field("Ticket checkpoints in seconds, comma-separated",current.checkpoints.joinToString(","))
-        val rdt=box.field("Optional filter for command 11, e.g. {\"command\":11,\"body\":{}}",current.rdt)
         AlertDialog.Builder(this).setTitle("Options for the next new run").setView(ScrollView(this).apply { addView(box) })
             .setNegativeButton("Cancel",null).setPositiveButton("Save") { _,_ ->
                 try {
                     val times=ttl.text.split(',').map { it.trim().toInt() }.distinct().sorted()
                     require(times.size in 1..16 && times.all { it in 1..7200 })
-                    val s=SettingsData(cool.text.toString().toInt(),dual.text.toString().toInt(),warm.text.toString().toInt(),times,rdt.text.toString())
+                    val s=SettingsData(cool.text.toString().toInt(),dual.text.toString().toInt(),warm.text.toString().toInt(),times)
                     require(s.cool in 0..300 && s.dual in 5..3600 && s.warm in 5..7200)
-                    if (s.rdt.isNotBlank()) require(JSONObject(s.rdt).getInt("command") in listOf(6,11))
                     vault.put("config",s.json())
-                } catch (_: Exception) { Toast.makeText(this,"Invalid duration or query. Settings unchanged.",Toast.LENGTH_LONG).show() }
+                } catch (_: Exception) { Toast.makeText(this,"Invalid duration. Settings unchanged.",Toast.LENGTH_LONG).show() }
             }.show()
     }
 
