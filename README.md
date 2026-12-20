@@ -4,6 +4,10 @@ Personal Android test bench for two stock Xiaomi MJSXJ18CM cameras paired to Xia
 
 [Download the latest signed release](https://github.com/shbhmprdhi/MiCamTestBench/releases/latest) · [Build history](https://github.com/shbhmprdhi/MiCamTestBench/actions/workflows/build-release.yml) · [Test specification](docs/TESTBENCH_SPEC.md) · [Architecture reference](docs/Xiaomi%20MJSXJ18CM%20Local%20Camera%20Architecture.md)
 
+## Building the standalone MiCam app later
+
+Start with the [hardware verdict and protocol tables](docs/Xiaomi%20MJSXJ18CM%20Local%20Camera%20Architecture.md), then use the [implementation handoff](docs/MICAM_HANDOFF.md) for the first live view, failure recovery and acceptance checks. The [offline test vectors](docs/MICAM_TEST_VECTORS.md) contain synthetic data for the new repository. The test specification describes the diagnostic app. Its exploratory probes and release workflow belong here.
+
 A green build verifies software, packaging and signing. Only an on-device report can establish which firmware, transport, 2K subtype, speaker codec or offline behavior these particular cameras support.
 
 ## Upgrade from earlier versions

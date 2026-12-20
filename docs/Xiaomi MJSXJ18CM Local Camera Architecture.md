@@ -6,6 +6,8 @@
 
 This is the decision record for MiCam. The [original research at the v0.1.5 tag](https://github.com/shbhmprdhi/MiCamTestBench/blob/v0.1.5/docs/Xiaomi%20MJSXJ18CM%20Local%20Camera%20Architecture.md) preserves the historical bibliography, comparisons and hardware hypotheses. [Field notes](FIELD_NOTES.md) describe earlier experiments. Where they disagree, use the scoped findings below.
 
+**Implementation companions** — [Porting map and release checks](MICAM_HANDOFF.md) · [Synthetic parser and audio cases](MICAM_TEST_VECTORS.md). These describe proposed MiCam behavior. The measurements and hardware boundaries below take precedence.
+
 ## Evidence and interpretation
 
 Reviewed the private exports below, including each summary, environment, chronological JSONL, gap ledger and available plugin diagnostics. The evidence is summarized here to keep raw household data out of Git. Export suffixes identify captures, not independent experiments.
